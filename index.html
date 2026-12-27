@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WinWar II 3.0</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Classic Top Menu Bar -->
+    <header id="menubar">
+      <div class="menu-group">
+        <div class="menu-item">
+          <button class="menu-trigger"><u>G</u>ame</button>
+          <div class="menu-dropdown">
+            <button class="menu-option" data-action="new-game"><span>New Game...</span></button>
+            <button class="menu-option" data-action="load-save"><span>Load Browser Save</span></button>
+            <button class="menu-option" data-action="save-game"><span>Save to Browser</span></button>
+            <button class="menu-option" data-action="export-save"><span>Export Save (.json)</span></button>
+            <button class="menu-option" data-action="import-save"><span>Import Save (.json)</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-option" data-action="show-splash"><span>Title Screen</span></button>
+          </div>
+        </div>
+        <div class="menu-item">
+          <button class="menu-trigger"><u>V</u>iew</button>
+          <div class="menu-dropdown">
+            <button class="menu-option" data-action="view-production"><span>Production Summary...</span></button>
+            <button class="menu-option" data-action="view-scores"><span>Scores &amp; Victory...</span></button>
+            <button class="menu-option" data-action="view-deployment"><span>Deployment / Unbased Air...</span></button>
+            <button class="menu-option" data-action="view-units"><span>Unit List (Selected Zone)...</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-option" data-action="center-capital"><span>Center on My Capital</span></button>
+          </div>
+        </div>
+        <div class="menu-item">
+          <button class="menu-trigger"><u>O</u>ptions</button>
+          <div class="menu-dropdown">
+            <button class="menu-option" data-action="toggle-music"><span>Music (Fingal's Cave)</span><span id="chk-music">✓</span></button>
+            <button class="menu-option" data-action="toggle-sound"><span>Sound Effects</span><span id="chk-sound">✓</span></button>
+            <button class="menu-option" data-action="toggle-drag"><span>Drag Map to Scroll</span><span id="chk-drag">✓</span></button>
+            <button class="menu-option" data-action="toggle-auto"><span>Auto-Scroll to Capital</span><span id="chk-auto">✓</span></button>
+          </div>
+        </div>
+        <div class="menu-item">
+          <button class="menu-trigger"><u>H</u>elp</button>
+          <div class="menu-dropdown">
+            <button class="menu-option" data-action="help-rules"><span>Rules &amp; Unit Stats...</span></button>
+            <button class="menu-option" data-action="help-about"><span>About WinWar II 3.0...</span></button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:4px;">
+        <span style="font-size:10px;color:#333;">Zoom:</span>
+        <button class="win-btn" style="padding:0 5px;font-size:10px;" id="btn-zoom-out">-</button>
+        <button class="win-btn" style="padding:0 5px;font-size:10px;" id="btn-zoom-fit">Fit</button>
+        <button class="win-btn" style="padding:0 5px;font-size:10px;" id="btn-zoom-half">0.5x</button>
+        <button class="win-btn" style="padding:0 5px;font-size:10px;" id="btn-zoom-1x">1x</button>
+        <button class="win-btn" style="padding:0 5px;font-size:10px;" id="btn-zoom-in">+</button>
+      </div>
+    </header>
+
+    <!-- Authentic WinWar II 3.0 Top Toolbar (matches ww7.jpg!) -->
+    <nav id="toolbar">
+      <div class="tb-group">
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-act-res" title="Manage Actives & Reserves">Act/Res</button>
+          <button class="win-btn tb-btn" id="btn-swap" title="Swap Active ↔ Reserve">A↔R</button>
+          <button class="win-btn tb-btn" id="btn-only-land" title="Activate Land Only">Land</button>
+          <button class="win-btn tb-btn" id="btn-only-air" title="Activate Air Only">Air</button>
+          <button class="win-btn tb-btn" id="btn-only-sea" title="Activate Sea Only">Sea</button>
+        </div>
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-air-strike" title="Air Strike Mode">Air Strike</button>
+          <button class="win-btn tb-btn" id="btn-bomb" title="Strategic Bombing">Strat. Bomb</button>
+          <button class="win-btn tb-btn" id="btn-bombard" title="Shore Bombardment">Bombard</button>
+          <button class="win-btn tb-btn" id="btn-kamikaze" title="Kamikaze Attack (Japan Turn 4+)">Kamikaze</button>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-build-units" title="Build Forces">Build...</button>
+          <button class="win-btn tb-btn" id="btn-build-fac" title="Build Factory (8 RP)"><img src="assets/imFactory.png" />Fac (8)</button>
+          <button class="win-btn tb-btn" id="btn-build-aa" title="Build AA Gun (4 RP)"><img src="assets/imAAGun.png" />AA (4)</button>
+          <button class="win-btn tb-btn" id="btn-build-strip" title="Build Air Strip (4 RP)"><img src="assets/imAirStrips.png" />Strip (4)</button>
+        </div>
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-grant" title="Grant Resources to Ally">Grant RP</button>
+          <button class="win-btn tb-btn" id="btn-atom-res" title="Atomic Research (2 RP)">Atom Res (2)</button>
+          <button class="win-btn tb-btn" id="btn-abomb" title="Drop Atomic Bomb">A-Bomb</button>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-unit-list" title="Unit List">Units</button>
+          <button class="win-btn tb-btn" id="btn-deploy" title="Deployment / Unbased Aircraft">Deploy</button>
+        </div>
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-prod" title="Production Summary">Prod</button>
+          <button class="win-btn tb-btn" id="btn-scores" title="Scores & Victory">Scores</button>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <div id="minimap-wrap" title="Click to jump camera">
+          <canvas id="minimap-canvas" width="96" height="46"></canvas>
+        </div>
+      </div>
+
+      <div class="tb-group" style="flex-direction:row;align-items:center;gap:4px;margin-left:auto;">
+        <button class="win-btn tb-btn big" id="btn-help" title="Help & Unit Stats">?</button>
+        <button class="win-btn tb-btn big primary" id="btn-end-turn">Fin</button>
+      </div>
+    </nav>
+
+    <!-- Full-Height Scrollable 2650×1200 Board -->
+    <main id="map-scroll">
+      <div id="board-scale">
+        <div id="board"></div>
+      </div>
+    </main>
+
+    <!-- Slim Classic Bottom Status Bar (matches ww7.jpg!) -->
+    <footer id="statusbar">
+      <img id="flag-player" class="sb-flag" src="assets/flag_GER.png" alt="" />
+      <span id="lbl-player">Germany</span>
+      <span id="lbl-rp-num">24</span>
+      <div class="gauge-wrap">
+        <div id="gauge-fill"></div>
+        <div id="gauge-text">100%</div>
+      </div>
+      <div class="sb-zone">
+        <img id="flag-zone" class="sb-flag" src="assets/flag_GER.png" alt="" />
+        <span id="lbl-zone">Germany</span>
+      </div>
+      <div class="sb-icons">
+        <button class="sb-icon-btn" id="btn-auto" title="Auto-Scroll"><img id="ic-auto" src="assets/imAutoOn.png" /></button>
+        <button class="sb-icon-btn" id="btn-sound" title="Sound Effects"><img id="ic-wav" src="assets/imWavOn.png" /></button>
+        <button class="sb-icon-btn" id="btn-music" title="Music (Fingal's Cave)"><img id="ic-music" src="assets/imMusicOn.png" /></button>
+      </div>
+      <span id="sb-msg">WinWar II 3.0 ready.</span>
+      <span id="sb-score" class="bevel-in">Turn 1 · Axis: 67 (Win≥120 / Lose≤40)</span>
+    </footer>
+  </div>
+
+  <div id="toast"></div>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-window" class="win-dialog">
+      <div class="win-titlebar">
+        <span id="modal-title">WinWar II 3.0</span>
+        <button id="modal-close-x">×</button>
+      </div>
+      <div id="modal-body" class="win-body"></div>
+      <div id="modal-footer" class="win-footer"></div>
+    </div>
+  </div>
+
+  <input type="file" id="import-file-input" accept=".json" style="display:none;" />
+
+  <script src="data.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

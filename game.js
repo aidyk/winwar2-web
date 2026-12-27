@@ -1,0 +1,1726 @@
+(() => {
+  'use strict';
+
+  const D = window.WW3_DATA;
+  const UNITS = D.unitTypes;
+  const UNIT_ORDER = ['INF', 'ARM', 'FTR', 'BOM', 'TRN', 'CAR', 'DES', 'SUB', 'BTL'];
+  const TURN_ORDER = D.turnOrder; // ['GER', 'RUS', 'FRA', 'IT', 'JAP', 'UK', 'USA']
+  const SAVE_KEY = 'winwar2_v3_web_save_v1';
+
+  const SND = {};
+  const SFX_NAMES = ['aafire', 'blast', 'bomb', 'bombard', 'conquer', 'ding', 'drum', 'explosio', 'goodmov'];
+  let bgm = null;
+  let bgmStarted = false;
+
+  let state = null;
+  let tileByCode = {};
+  let zoneEls = {};
+  let zoom = 0.65;
+  let selectedCode = null;
+  let actionMode = null; // null | 'bombard' | 'airstrike'
+  let aiBusy = false;
+  let toastTimer = null;
+  let dragState = { active: false, moved: false, sx: 0, sy: 0, sl: 0, st: 0 };
+
+  function initAudio() {
+    SFX_NAMES.forEach(n => {
+      const a = new Audio(`assets/${n}.wav`);
+      a.preload = 'auto';
+      SND[n] = a;
+    });
+    bgm = new Audio('assets/fingal.mp3');
+    bgm.loop = true;
+    bgm.volume = 0.45;
+    bgm.preload = 'auto';
+  }
+
+  function playSfx(name) {
+    if (!state || !state.options.sound) return;
+    const a = SND[name];
+    if (!a) return;
+    try {
+      const c = a.cloneNode();
+      c.volume = 0.65;
+      c.play().catch(() => {});
+    } catch (_) {}
+  }
+
+  const UNIT_DESCS = {
+    INF: 'The Attack/Defense strength of Land Units is halved when they strike Air Units. Two Infantry Units or one Armor Unit can be loaded onto a single Transport.',
+    ARM: 'Faster, harder-hitting Land Unit (Move 2). One Armor Unit can be loaded onto a single Transport. Attack strength is halved against Air Units.',
+    FTR: 'Fast Air Unit (Move 4). Must end its turn on a friendly Air Strip or Carrier (4 per Carrier). Germany pays 5 RP instead of 6.',
+    BOM: 'Long-range Strategic Bomber (Move 6). Can perform Strategic Bombing or drop an Atomic Bomb. Must land on a friendly Air Strip. Germany pays 10 RP.',
+    TRN: 'Amphibious Transport (Move 2). Can carry 2 Infantry or 1 Armor across sea zones. Japan pays 3 RP instead of 4.',
+    CAR: 'Aircraft Carrier (Move 2). Acts as a floating landing base for up to 4 friendly Fighters.',
+    DES: 'Fast Escort Warship (Move 3). Cost-effective surface combatant for screening fleets and hunting enemy raiders.',
+    SUB: 'Submarine (Move 2). First strike prevents counterattack. Attackers hitting subs have Attack halved. Blockades enemy ports! Germany pays 5 RP.',
+    BTL: 'Heavy Capital Ship (Move 2). Can conduct Shore Bombardment against adjacent enemy land forces once per turn.',
+  };
+
+  function syncAudioUI() {
+    const mOn = !!state?.options.music;
+    const sOn = !!state?.options.sound;
+    const aOn = !!state?.options.autoScroll;
+    document.getElementById('chk-music').textContent = mOn ? '✓' : '';
+    document.getElementById('chk-sound').textContent = sOn ? '✓' : '';
+    document.getElementById('chk-drag').textContent = state?.options.dragScroll ? '✓' : '';
+    document.getElementById('chk-auto').textContent = aOn ? '✓' : '';
+    const icAuto = document.getElementById('ic-auto');
+    if (icAuto) icAuto.src = aOn ? 'assets/imAutoOn.png' : 'assets/imAutoOff.png';
+    const icWav = document.getElementById('ic-wav');
+    if (icWav) icWav.src = sOn ? 'assets/imWavOn.png' : 'assets/imWavOff.png';
+    const icMusic = document.getElementById('ic-music');
+    if (icMusic) icMusic.src = mOn ? 'assets/imMusicOn.png' : 'assets/imMusicOff.png';
+    if (bgm) {
+      if (mOn) bgm.play().then(() => { bgmStarted = true; }).catch(() => {});
+      else bgm.pause();
+    }
+  }
+
+  // --- State initialization ---
+  function unitCost(nationId, code) {
+    const ut = UNITS[code];
+    return (ut.costBy && ut.costBy[nationId] !== undefined) ? ut.costBy[nationId] : ut.cost;
+  }
+
+  function makeInitialState(cfg) {
+    const nations = {};
+    Object.values(D.nations).forEach(n => {
+      nations[n.id] = {
+        id: n.id,
+        name: n.name,
+        side: n.side,
+        flag: n.flag,
+        color: n.color,
+        commit: n.commit, // USA=0.4, RUS=0.6
+        human: cfg?.humans ? !!cfg.humans[n.id] : (n.id === 'GER'),
+        resources: 0,
+        grantedPending: 0,
+        atomicProgress: 0,
+        atomicTurns: 0,
+        atomicSpentThisTurn: 0,
+        hasAtomBomb: false,
+        prodHistory: [],
+        lastProd: null,
+        attackedByAxis: false,
+      };
+    });
+
+    const tiles = D.tiles.map(t => {
+      const units = (t.units || []).map(u => ({
+        uid: Math.random().toString(36).slice(2, 9),
+        nation: u.nation,
+        code: u.code,
+        count: u.count,
+        move: UNITS[u.code].move,
+        active: true,
+        bombed: false,
+      }));
+      return {
+        ...t,
+        units,
+        unitsBuilt: 0,
+        bombDamage: 0,
+        bombarded: false,
+      };
+    });
+
+    return {
+      turn: 1,
+      turnIdx: 0, // GER
+      freeForAll: !!cfg?.freeForAll,
+      alliedProdMult: cfg?.alliedProd ?? 1.0,
+      axisProdMult: cfg?.axisProd ?? 1.0,
+      vichyFrance: false,
+      winner: null,
+      nations,
+      tiles,
+      scores: [], // {turn, allies, axis}
+      options: {
+        music: state ? state.options.music : true,
+        sound: state ? state.options.sound : true,
+        dragScroll: true,
+        autoScroll: true,
+      },
+      msg: 'New game started! Germany moves first.',
+    };
+  }
+
+  function rebuildTileIndex() {
+    tileByCode = {};
+    state.tiles.forEach(t => { tileByCode[t.code] = t; });
+  }
+
+  function curNationId() { return TURN_ORDER[state.turnIdx]; }
+  function curNation() { return state.nations[curNationId()]; }
+  function sideOf(nid) { return state.nations[nid]?.side || 'neutral'; }
+
+  function isHostile(n1, n2) {
+    if (n1 === n2) return false;
+    if (sideOf(n1) === 'neutral' || sideOf(n2) === 'neutral') return false;
+    if (state.freeForAll) return true;
+    return sideOf(n1) !== sideOf(n2);
+  }
+
+  function axisScore() {
+    return state.tiles.reduce((s, t) => s + (t.kind === 'land' && sideOf(t.nation) === 'axis' ? t.value : 0), 0);
+  }
+  function alliesScore() {
+    return state.tiles.reduce((s, t) => s + (t.kind === 'land' && sideOf(t.nation) === 'allies' ? t.value : 0), 0);
+  }
+
+  function setMsg(txt) {
+    state.msg = txt;
+    const el = document.getElementById('sb-msg');
+    if (el) el.textContent = txt;
+  }
+
+  function showToast(txt, ms = 2400) {
+    const el = document.getElementById('toast');
+    el.textContent = txt;
+    el.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.display = 'none'; }, ms);
+  }
+  function hideToast() {
+    clearTimeout(toastTimer);
+    document.getElementById('toast').style.display = 'none';
+  }
+
+  // --- Economy / Production ---
+  function runProduction(nid) {
+    const n = state.nations[nid];
+    // National commitment ramp for USA & USSR as Axis expands
+    if (nid === 'USA' || nid === 'RUS') {
+      if (n.commit < 1.0 && !n.attackedByAxis) {
+        const ax = axisScore();
+        const boost = ax > 75 ? 0.12 : 0.06;
+        n.commit = Math.min(1.0, +(n.commit + boost).toFixed(2));
+      }
+    }
+
+    const mult = n.side === 'axis' ? state.axisProdMult : state.alliedProdMult;
+    let gross = 0, bombRepair = 0, blockaded = 0;
+
+    state.tiles.forEach(t => {
+      if (t.kind !== 'land') return;
+      let contributes = (t.nation === nid);
+      let vichyShare = 1.0;
+      if (state.vichyFrance && t.nation === 'FRA') {
+        if (nid === 'GER') { contributes = true; vichyShare = 0.5; }
+        else if (nid === 'FRA') { vichyShare = 0.5; }
+      }
+      if (!contributes) return;
+
+      let v = t.value * mult * n.commit * vichyShare;
+      if (t.bombDamage > 0) {
+        const rep = Math.min(v, t.bombDamage);
+        bombRepair += rep;
+        v -= rep;
+        t.bombDamage = Math.max(0, +(t.bombDamage - rep).toFixed(1));
+      }
+      // Enemy submarines in the port zone blockade resources!
+      if (t.port && tileByCode[t.port]) {
+        const portTile = tileByCode[t.port];
+        const enemySubs = portTile.units.reduce((a, u) => a + (u.code === 'SUB' && isHostile(nid, u.nation) ? u.count : 0), 0);
+        if (enemySubs > 0) {
+          const bl = Math.min(v, enemySubs * 1.5);
+          blockaded += bl;
+          v -= bl;
+        }
+      }
+      gross += Math.max(0, v);
+      if (t.nation === nid) {
+        t.unitsBuilt = 0;
+        t.bombarded = false;
+      }
+    });
+
+    // Reset units for this nation
+    state.tiles.forEach(t => {
+      t.units.forEach(u => {
+        if (u.nation === nid) {
+          u.move = UNITS[u.code].move;
+          u.active = true;
+          u.bombed = false;
+        }
+      });
+    });
+
+    const prev = Math.round(n.resources);
+    const granted = Math.round(n.grantedPending || 0);
+    n.grantedPending = 0;
+    const netProd = Math.round(gross);
+    n.resources = Math.max(0, prev + netProd + granted);
+    n.atomicSpentThisTurn = 0;
+
+    n.prodHistory.push(Math.round(gross + bombRepair + blockaded));
+    n.lastProd = {
+      turn: state.turn,
+      prev,
+      gross: Math.round(gross + bombRepair + blockaded),
+      bombRepair: Math.round(bombRepair),
+      blockaded: Math.round(blockaded),
+      granted,
+      commitPct: Math.round(n.commit * 100),
+      total: Math.round(n.resources),
+    };
+  }
+
+  // --- Unit Helpers ---
+  function unitsOf(tile, nationId, onlyActive = false) {
+    return tile.units.filter(u => u.nation === nationId && u.count > 0 && (!onlyActive || u.active));
+  }
+
+  function enemyUnitsOf(tile, nationId) {
+    return tile.units.filter(u => u.count > 0 && isHostile(nationId, u.nation));
+  }
+
+  function neutralUnitsOf(tile, nationId) {
+    return tile.units.filter(u => u.count > 0 && sideOf(u.nation) === 'neutral' && u.nation !== nationId);
+  }
+
+  function minMove(arr) {
+    if (!arr.length) return 0;
+    return Math.min(...arr.map(u => u.move));
+  }
+
+  function mergeUnit(tile, entry) {
+    if (entry.count <= 0) return;
+    const existing = tile.units.find(u =>
+      u.nation === entry.nation &&
+      u.code === entry.code &&
+      u.active === entry.active &&
+      Math.abs(u.move - entry.move) < 0.01 &&
+      !!u.bombed === !!entry.bombed
+    );
+    if (existing) existing.count += entry.count;
+    else tile.units.push({ ...entry, uid: Math.random().toString(36).slice(2, 9) });
+  }
+
+  function cleanupTile(tile) {
+    tile.units = tile.units.filter(u => u.count > 0);
+  }
+
+  function transportCapacity(tile, nationId) {
+    const trns = tile.units.reduce((a, u) => a + (u.nation === nationId && u.code === 'TRN' ? u.count : 0), 0);
+    return trns * 2; // 2 INF or 1 ARM
+  }
+  function landWeight(tile, nationId) {
+    return tile.units.reduce((a, u) => {
+      if (u.nation !== nationId) return a;
+      if (u.code === 'INF') return a + u.count;
+      if (u.code === 'ARM') return a + u.count * 2;
+      return a;
+    }, 0);
+  }
+
+  function canMove(srcTile, dstTile, movingUnits, nationId) {
+    if (!movingUnits.length) return { ok: false, reason: 'No active units selected.' };
+    if (!srcTile.adjacent.includes(dstTile.code)) return { ok: false, reason: 'Not adjacent.' };
+    if (minMove(movingUnits) < 1) return { ok: false, reason: 'Not enough movement points.' };
+
+    const hasLand = movingUnits.some(u => UNITS[u.code].cls === 'land');
+    const hasSea = movingUnits.some(u => UNITS[u.code].cls === 'sea');
+    const allAir = movingUnits.every(u => UNITS[u.code].cls === 'air');
+
+    if (hasSea && dstTile.kind === 'land') {
+      return { ok: false, reason: 'Sea units can only move into sea zones.' };
+    }
+    if (hasLand && dstTile.kind === 'sea') {
+      // Boarding transports!
+      const cap = transportCapacity(dstTile, nationId);
+      const used = landWeight(dstTile, nationId);
+      const need = movingUnits.reduce((a, u) => a + (u.code === 'INF' ? u.count : (u.code === 'ARM' ? u.count * 2 : 0)), 0);
+      if (cap - used < need) {
+        return { ok: false, reason: `Need enough Transports in ${dstTile.code} (free capacity: ${cap - used} Inf-slots).` };
+      }
+    }
+    // Air units can fly over enemy zones unless attacking!
+    return { ok: true, allAir, hasLand };
+  }
+
+  // --- Combat (exact v3.0 rules!) ---
+  function resolveBattle(attNat, attUnits, defTile, opts = {}) {
+    const defUnits = defTile.units.filter(u => u.count > 0 && isHostile(attNat, u.nation));
+    if (!defUnits.length) return null;
+
+    // Trigger national commitment to 100% if Axis attacks USA or USSR
+    if (sideOf(attNat) === 'axis') {
+      defUnits.forEach(d => {
+        if ((d.nation === 'USA' || d.nation === 'RUS') && state.nations[d.nation].commit < 1.0) {
+          state.nations[d.nation].commit = 1.0;
+          state.nations[d.nation].attackedByAxis = true;
+          showToast(`${state.nations[d.nation].name} attacked! National Commitment jumped to 100%!`, 3200);
+        }
+      });
+    }
+
+    const flatten = (arr) => {
+      const out = [];
+      arr.forEach(u => {
+        for (let i = 0; i < u.count; i++) out.push({ ref: u, code: u.code, nation: u.nation, dead: false, subKill: false });
+      });
+      return out;
+    };
+
+    const aList = flatten(attUnits);
+    const dList = flatten(defUnits);
+    const attLosses = {};
+    const defLosses = {};
+    const notes = [];
+
+    function hitProb(attCode, defCode, isAttacker) {
+      const uA = UNITS[attCode], uD = UNITS[defCode];
+      let val = isAttacker ? uA.atk : uD.def;
+      // Land attacking air: halved!
+      if (isAttacker && uA.cls === 'land' && uD.cls === 'air') val *= 0.5;
+      // Attacking submarines: halved!
+      if (isAttacker && defCode === 'SUB') val *= 0.5;
+      return Math.max(1, Math.min(95, val));
+    }
+
+    // 1. Submarine first strike (no counterattack!)
+    let subKills = 0;
+    aList.forEach(a => {
+      if (a.code !== 'SUB') return;
+      const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
+      if (!tgs.length) return;
+      const tgt = tgs[Math.floor(Math.random() * tgs.length)];
+      if (Math.random() * 100 < hitProb('SUB', tgt.code, true)) {
+        tgt.dead = true;
+        tgt.subKill = true;
+        subKills++;
+        defLosses[tgt.code] = (defLosses[tgt.code] || 0) + 1;
+      }
+    });
+    if (subKills) notes.push(`Submarine first strike sank ${subKills} unit(s) without counterattack!`);
+
+    // 2. Remaining attackers fire
+    aList.forEach(a => {
+      if (a.code === 'SUB') return;
+      const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
+      if (!tgs.length) return;
+      const tgt = tgs[Math.floor(Math.random() * tgs.length)];
+      const bonus = opts.kamikaze ? 25 : 0;
+      if (Math.random() * 100 < Math.min(95, hitProb(a.code, tgt.code, true) + bonus)) {
+        tgt.dead = true;
+        defLosses[tgt.code] = (defLosses[tgt.code] || 0) + 1;
+      }
+      if (opts.kamikaze && a.code === 'FTR') {
+        a.dead = true;
+        attLosses[a.code] = (attLosses[a.code] || 0) + 1;
+      }
+    });
+
+    // 3. Defenders counterattack (except units killed by subs)
+    dList.forEach(d => {
+      if (d.subKill) return;
+      const tgs = aList.filter(a => !a.dead);
+      if (!tgs.length) return;
+      const tgt = tgs[Math.floor(Math.random() * tgs.length)];
+      if (Math.random() * 100 < hitProb(tgt.code, d.code, false)) {
+        tgt.dead = true;
+        attLosses[tgt.code] = (attLosses[tgt.code] || 0) + 1;
+      }
+    });
+
+    aList.forEach(a => { if (a.dead) a.ref.count--; });
+    dList.forEach(d => { if (d.dead) d.ref.count--; });
+    cleanupTile(defTile);
+
+    const defLeft = defTile.units.some(u => u.count > 0 && isHostile(attNat, u.nation) && !(opts.amphibious && UNITS[u.code].cls === 'sea'));
+    const attLeft = attUnits.some(u => u.count > 0);
+    return { attNat, defNat: defUnits[0].nation, attLosses, defLosses, defDestroyed: !defLeft, attDestroyed: !attLeft, notes };
+  }
+
+  function applyAA(natId, movingUnits, dstTile) {
+    if (dstTile.kind !== 'land' || !dstTile.aaGuns || !isHostile(natId, dstTile.nation)) return 0;
+    let shot = 0;
+    const chance = Math.min(45, dstTile.aaGuns * 6);
+    movingUnits.forEach(u => {
+      if (UNITS[u.code].cls !== 'air') return;
+      let dead = 0;
+      for (let i = 0; i < u.count; i++) if (Math.random() * 100 < chance) dead++;
+      u.count -= dead;
+      shot += dead;
+    });
+    if (shot > 0) playSfx('aafire');
+    return shot;
+  }
+
+  function conquerIfPossible(natId, dstTile, movingUnits) {
+    if (dstTile.kind !== 'land') return;
+    if (dstTile.nation === natId) return;
+    if (!movingUnits.some(u => UNITS[u.code].cls === 'land' && u.count > 0)) return;
+    if (enemyUnitsOf(dstTile, natId).length > 0) return;
+
+    const prevOwner = dstTile.nation;
+    // Liberate original ally zone if friendly!
+    if (!state.freeForAll && sideOf(dstTile.origNation) === sideOf(natId) && dstTile.origNation !== 'NEU') {
+      dstTile.nation = dstTile.origNation;
+    } else {
+      dstTile.nation = natId;
+    }
+    playSfx('conquer');
+    setMsg(`${state.nations[natId].name} conquered ${dstTile.name}!`);
+
+    // Check Vichy France trigger!
+    if (dstTile.code === 'FRA' && natId === 'GER' && !state.vichyFrance && prevOwner === 'FRA') {
+      if (state.nations.GER.human) {
+        openModal('Establish Vichy France?', `<div class="note-box">France has fallen! Establish a <strong>Vichy Government</strong>?<br /><br />• Grants Germany <strong>50%</strong> of remaining French territories' income.<br />• Applies a <strong>−250 point</strong> penalty to Axis final score if Axis wins.</div>`, [
+          { label: 'No', onClick: closeModal },
+          { label: 'Establish Vichy', primary: true, onClick: () => { state.vichyFrance = true; setMsg('Vichy France established.'); closeModal(); renderAll(); } },
+        ]);
+      } else {
+        state.vichyFrance = true;
+      }
+    }
+  }
+
+  function executeMove(srcCode, dstCode, opts = {}) {
+    const src = tileByCode[srcCode];
+    const dst = tileByCode[dstCode];
+    if (!src || !dst) return;
+    const natId = curNationId();
+    const moving = unitsOf(src, natId, true);
+    const chk = canMove(src, dst, moving, natId);
+    if (!chk.ok) { showToast(chk.reason); return; }
+
+    // Neutral attack check
+    if (dst.kind === 'land' && sideOf(dst.nation) === 'neutral' && moving.some(u => UNITS[u.code].cls === 'land')) {
+      // Remove neutral units via combat vs neutral garrison
+      const neutralDef = neutralUnitsOf(dst, natId);
+      if (neutralDef.length > 0) {
+        // Flip neutrals briefly to hostile for this battle
+        neutralDef.forEach(u => u.nation = 'NEU');
+        if (state.nations[natId].human) {
+          showConfirm('Attack Neutral Territory?', `Attack <strong>${dst.name}</strong> (Neutral garrison)?`, () => {
+            // Simple neutral battle
+            playSfx('blast');
+            const mCopy = detachMoving(src, moving);
+            // Resolve vs neutral
+            const aPow = mCopy.reduce((a, u) => a + u.count * UNITS[u.code].atk, 0);
+            const dPow = neutralDef.reduce((a, u) => a + u.count * UNITS[u.code].def, 0);
+            if (aPow >= dPow * 0.7) {
+              // Lose proportional attackers, capture!
+              let lossRatio = Math.min(0.6, dPow / Math.max(1, aPow * 2));
+              mCopy.forEach(u => u.count = Math.max(1, Math.round(u.count * (1 - lossRatio))));
+              dst.units = dst.units.filter(u => sideOf(u.nation) !== 'neutral');
+              mCopy.forEach(u => { u.move = Math.max(0, u.move - 1); mergeUnit(dst, u); });
+              dst.nation = natId;
+              playSfx('conquer');
+              selectedCode = dst.code;
+              setMsg(`Captured neutral ${dst.name}!`);
+            } else {
+              mCopy.forEach(u => { u.count = Math.floor(u.count * 0.6); u.move = Math.max(0, u.move - 1); mergeUnit(src, u); });
+              setMsg(`Assault on neutral ${dst.name} was repulsed.`);
+            }
+            cleanupTile(src); cleanupTile(dst);
+            renderAll();
+          });
+          return;
+        }
+      }
+    }
+
+    // Check resource movement cost (tiny: ~1 RP per 10 units)
+    const unitTotal = moving.reduce((a, u) => a + u.count, 0);
+    const mvCost = Math.floor(unitTotal / 12);
+    state.nations[natId].resources = Math.max(0, state.nations[natId].resources - mvCost);
+
+    const movingArr = detachMoving(src, moving);
+    const aaLost = applyAA(natId, movingArr, dst);
+    const enemies = enemyUnitsOf(dst, natId);
+    const isAmp = src.kind === 'sea' && dst.kind === 'land' && enemies.length > 0;
+    const shouldFight = enemies.length > 0 && (!chk.allAir || opts.airStrike || opts.kamikaze);
+
+    if (shouldFight) {
+      playSfx(opts.kamikaze ? 'explosio' : 'blast');
+      let res = null;
+      if (isAmp) {
+        // Amphibious assault continues until one side eliminated!
+        let rounds = 0;
+        let totA = {}, totD = {};
+        while (rounds < 20) {
+          rounds++;
+          res = resolveBattle(natId, movingArr, dst, { amphibious: true });
+          if (!res) break;
+          Object.entries(res.attLosses).forEach(([k, v]) => totA[k] = (totA[k] || 0) + v);
+          Object.entries(res.defLosses).forEach(([k, v]) => totD[k] = (totD[k] || 0) + v);
+          if (res.defDestroyed || res.attDestroyed) break;
+        }
+        if (res) {
+          res.attLosses = totA; res.defLosses = totD;
+          res.notes.push(`Amphibious assault lasted ${rounds} round(s).`);
+        }
+      } else {
+        res = resolveBattle(natId, movingArr, dst, { kamikaze: opts.kamikaze });
+      }
+      if (aaLost) res.notes.unshift(`AA fire shot down ${aaLost} air unit(s)!`);
+
+      if (res.defDestroyed && !res.attDestroyed) {
+        movingArr.filter(u => u.count > 0).forEach(u => {
+          u.move = Math.max(0, u.move - 1);
+          mergeUnit(dst, u);
+        });
+        conquerIfPossible(natId, dst, movingArr);
+        selectedCode = dst.code;
+        res.notes.push('Zone cleared — active units advanced!');
+      } else {
+        movingArr.filter(u => u.count > 0).forEach(u => {
+          u.move = Math.max(0, u.move - 1);
+          mergeUnit(src, u);
+        });
+        res.notes.push(res.attDestroyed ? 'Attacking force eliminated!' : 'Defenders held the zone.');
+      }
+      cleanupTile(src); cleanupTile(dst);
+      actionMode = null;
+      renderAll();
+      if (state.nations[natId].human) showCombatModal(res, src.name, dst.name);
+      return;
+    }
+
+    // Peaceful move (or air flyover)
+    movingArr.filter(u => u.count > 0).forEach(u => {
+      u.move = Math.max(0, u.move - 1);
+      mergeUnit(dst, u);
+    });
+    conquerIfPossible(natId, dst, movingArr);
+    cleanupTile(src); cleanupTile(dst);
+    selectedCode = dst.code;
+    actionMode = null;
+    playSfx('goodmov');
+    setMsg(`Moved ${unitTotal} unit(s) to ${dst.name}.` + (aaLost ? ` (AA shot down ${aaLost} air!)` : ''));
+    renderAll();
+  }
+
+  function detachMoving(src, list) {
+    const out = list.map(u => ({ ...u, uid: Math.random().toString(36).slice(2, 9) }));
+    const uids = new Set(list.map(u => u.uid));
+    src.units = src.units.filter(u => !uids.has(u.uid));
+    return out;
+  }
+
+  // --- Special Actions ---
+  function doShoreBombard(src, dst) {
+    if (src.kind !== 'sea' || dst.kind !== 'land' || !src.adjacent.includes(dst.code)) return;
+    const natId = curNationId();
+    const btls = src.units.filter(u => u.nation === natId && u.code === 'BTL' && !u.bombed && u.count > 0);
+    if (!btls.length) { showToast('No ready Battleships in this sea zone.'); actionMode = null; renderAll(); return; }
+    const enemyLand = dst.units.filter(u => isHostile(natId, u.nation) && UNITS[u.code].cls === 'land' && u.count > 0);
+    if (!enemyLand.length) { showToast('No enemy land units in target zone.'); actionMode = null; renderAll(); return; }
+
+    btls.forEach(u => u.bombed = true);
+    const totalBtl = btls.reduce((a, u) => a + u.count, 0);
+    let hits = 0;
+    for (let i = 0; i < totalBtl; i++) if (Math.random() < 0.72) hits++;
+    let killed = 0;
+    for (let i = 0; i < hits; i++) {
+      const pool = enemyLand.filter(u => u.count > 0);
+      if (!pool.length) break;
+      const t = pool[Math.floor(Math.random() * pool.length)];
+      t.count--; killed++;
+    }
+    cleanupTile(dst);
+    playSfx('bombard');
+    setMsg(`Shore Bombardment on ${dst.name}: ${killed} enemy land unit(s) eliminated!`);
+    showToast(`Shore Bombardment eliminated ${killed} unit(s)!`, 2800);
+    actionMode = null;
+    renderAll();
+  }
+
+  function doStrategicBomb() {
+    const t = tileByCode[selectedCode];
+    const natId = curNationId();
+    if (!t || t.kind !== 'land' || !isHostile(natId, t.nation)) {
+      showToast('Move Bombers over an enemy land zone first.'); return;
+    }
+    const bmbs = t.units.filter(u => u.nation === natId && u.code === 'BOM' && !u.bombed && u.count > 0);
+    const nB = bmbs.reduce((a, u) => a + u.count, 0);
+    if (!nB) { showToast('No ready Bombers in this zone.'); return; }
+    bmbs.forEach(u => u.bombed = true);
+    const dmg = Math.max(1, Math.round(nB * (1.8 + Math.random() * 1.6)));
+    t.bombDamage = +(t.bombDamage + dmg).toFixed(1);
+    let extra = [];
+    for (let i = 0; i < nB; i++) {
+      if (t.factories > 0 && Math.random() < 0.16) { t.factories--; extra.push('Factory'); }
+      if (t.aaGuns > 0 && Math.random() < 0.14) { t.aaGuns--; extra.push('AA'); }
+      if (t.airStrips > 0 && Math.random() < 0.14) { t.airStrips--; extra.push('AirStrip'); }
+    }
+    playSfx('bomb');
+    const msg = `Bombed ${t.name}: ${dmg} RP damage` + (extra.length ? `, destroyed: ${extra.join(', ')}` : '') + '!';
+    setMsg(msg); showToast(msg, 3200);
+    renderAll();
+  }
+
+  function doAtomicResearch() {
+    const n = curNation();
+    if (n.hasAtomBomb) { showToast('Your nation already possesses Atomic Bomb capability!'); return; }
+    if (n.resources < 2) { showToast('Need 2 RP for Atomic Research.'); return; }
+    n.resources -= 2;
+    n.atomicSpentThisTurn++;
+    const gain = 12 / (1 + n.atomicSpentThisTurn * 0.85);
+    n.atomicProgress += gain;
+    if (n.atomicProgress >= 100) {
+      n.hasAtomBomb = true;
+      playSfx('ding');
+      showToast(`${n.name} unlocked the ATOMIC BOMB!`, 4000);
+      setMsg(`${n.name} has mastered atomic weapons!`);
+    } else {
+      playSfx('goodmov');
+      setMsg(`Atomic Research: ${Math.min(99, Math.round(n.atomicProgress))}% complete.`);
+    }
+    renderBar();
+  }
+
+  function doAtomicBomb() {
+    const n = curNation();
+    const t = tileByCode[selectedCode];
+    if (!n.hasAtomBomb) { showToast('Complete Atomic Research first.'); return; }
+    if (!t || t.kind !== 'land' || !isHostile(n.id, t.nation)) {
+      showToast('Select an enemy land zone containing your Bomber.'); return;
+    }
+    const bmbs = t.units.filter(u => u.nation === n.id && u.code === 'BOM' && !u.bombed && u.count > 0);
+    if (!bmbs.length) { showToast('Need a ready Bomber in this enemy zone.'); return; }
+    showConfirm('Drop Atomic Bomb?', `Permanently devastate <strong>${t.name}</strong> with an Atomic Bomb?`, () => {
+      bmbs[0].bombed = true;
+      const red = Math.max(1, Math.min(t.value, Math.ceil(t.value * 0.6)));
+      t.value -= red;
+      t.factories = Math.max(0, t.factories - 2);
+      t.aaGuns = 0;
+      t.airStrips = Math.max(0, t.airStrips - 2);
+      playSfx('explosio');
+      showToast(`Atomic Bomb hit ${t.name}! Value permanently reduced by ${red}.`, 4500);
+      setMsg(`Atomic Bomb struck ${t.name} (value now ${t.value}).`);
+      renderAll();
+    });
+  }
+
+  function findUnbasedAir(natId) {
+    const bad = [];
+    state.tiles.forEach(t => {
+      const ftrs = t.units.filter(u => u.nation === natId && u.code === 'FTR').reduce((a, u) => a + u.count, 0);
+      const bmbs = t.units.filter(u => u.nation === natId && u.code === 'BOM').reduce((a, u) => a + u.count, 0);
+      if (ftrs + bmbs === 0) return;
+      if (t.kind === 'land' && !isHostile(natId, t.nation) && t.nation === natId && t.airStrips > 0) return;
+      const carCap = t.units.filter(u => u.nation === natId && u.code === 'CAR').reduce((a, u) => a + u.count * 4, 0);
+      if (bmbs > 0 || ftrs > carCap) {
+        bad.push({ tile: t, ftrs: Math.max(0, ftrs - carCap), bmbs });
+      }
+    });
+    return bad;
+  }
+
+  // --- Turn Flow & AI ---
+  function endTurn() {
+    if (aiBusy || state.winner) return;
+    const nid = curNationId();
+    const unbased = findUnbasedAir(nid);
+    if (unbased.length > 0 && curNation().human) {
+      showConfirm('Unbased Aircraft Warning', `You have unbased aircraft in <strong>${unbased.map(x => x.tile.name).join(', ')}</strong>. They will crash if you end your turn. Proceed?`, () => {
+        destroyUnbasedAir(nid);
+        advanceTurn();
+      });
+      return;
+    }
+    destroyUnbasedAir(nid);
+    advanceTurn();
+  }
+
+  function destroyUnbasedAir(nid) {
+    findUnbasedAir(nid).forEach(({ tile, bmbs, ftrs }) => {
+      let fb = bmbs, ff = ftrs;
+      tile.units.forEach(u => {
+        if (u.nation !== nid) return;
+        if (u.code === 'BOM' && fb > 0) { const k = Math.min(u.count, fb); u.count -= k; fb -= k; }
+        if (u.code === 'FTR' && ff > 0) { const k = Math.min(u.count, ff); u.count -= k; ff -= k; }
+      });
+      cleanupTile(tile);
+    });
+  }
+
+  function checkVictory() {
+    if (state.freeForAll || state.winner) return;
+    const ax = axisScore();
+    if (ax >= 120) {
+      state.winner = 'axis';
+      playSfx('conquer');
+      const finalScore = Math.max(0, Math.round(ax * (state.alliedProdMult / state.axisProdMult) * 10 - state.turn * 25 - (state.vichyFrance ? 250 : 0)));
+      openModal('AXIS VICTORY!', `<div style="text-align:center;padding:8px;"><h2 style="color:#800000;margin:0 0 8px;">Axis Reached ${ax} Points!</h2><p>Final Score: <strong>${finalScore}</strong> (Turn ${state.turn})</p></div>`, [
+        { label: 'Continue (Free For All)', onClick: () => { state.winner = null; state.freeForAll = true; closeModal(); renderAll(); } },
+        { label: 'New Game', primary: true, onClick: () => { closeModal(); showNewGameModal(); } },
+      ]);
+    } else if (ax <= 40) {
+      state.winner = 'allies';
+      playSfx('conquer');
+      const al = alliesScore();
+      const finalScore = Math.max(0, Math.round(al * (state.axisProdMult / state.alliedProdMult) * 10 - state.turn * 25));
+      openModal('ALLIED VICTORY!', `<div style="text-align:center;padding:8px;"><h2 style="color:#000080;margin:0 0 8px;">Axis Reduced to ${ax} Points!</h2><p>Final Score: <strong>${finalScore}</strong> (Turn ${state.turn})</p></div>`, [
+        { label: 'Continue (Free For All)', onClick: () => { state.winner = null; state.freeForAll = true; closeModal(); renderAll(); } },
+        { label: 'New Game', primary: true, onClick: () => { closeModal(); showNewGameModal(); } },
+      ]);
+    }
+  }
+
+  function advanceTurn() {
+    state.turnIdx = (state.turnIdx + 1) % TURN_ORDER.length;
+    if (state.turnIdx === 0) {
+      state.scores.push({ turn: state.turn, allies: alliesScore(), axis: axisScore() });
+      checkVictory();
+      if (state.winner) { renderAll(); return; }
+      state.turn++;
+    }
+    const nid = curNationId();
+    runProduction(nid);
+    const n = curNation();
+    actionMode = null;
+
+    if (n.human) {
+      aiBusy = false;
+      hideToast();
+      if (state.options.autoScroll) centerOnCapital(nid);
+      renderAll();
+      showProductionModal(nid);
+    } else {
+      aiBusy = true;
+      renderAll();
+      showToast(`${n.name} (Computer) is playing Turn ${state.turn}...`, 1500);
+      setTimeout(() => {
+        runAI(nid);
+        aiBusy = false;
+        advanceTurn();
+      }, 260);
+    }
+  }
+
+  // AI weighted by original RULES.TXT!
+  function aiRuleWeight(natId, tileName) {
+    const key = natId === 'RUS' ? 'RUS' : (natId === 'IT' ? 'ITL' : natId);
+    let add = 0, mult = 1.0;
+    D.rules.forEach(r => {
+      if (r.nation !== key) return;
+      const match = r.mode === '=' ? (tileName === r.target) : tileName.includes(r.target);
+      if (match) { add += r.add; mult *= r.mult; }
+    });
+    return { add, mult };
+  }
+
+  function runAI(nid) {
+    const n = state.nations[nid];
+    // 1. Build units at owned factories
+    const myTiles = state.tiles.filter(t => t.kind === 'land' && t.nation === nid && t.factories > 0)
+      .sort((a, b) => b.value - a.value);
+    for (const t of myTiles) {
+      while (t.unitsBuilt < t.factories && n.resources >= 2) {
+        const roll = Math.random();
+        let code = 'INF';
+        if (n.resources >= 4 && roll < 0.4) code = 'ARM';
+        else if (n.resources >= unitCost(nid, 'FTR') && t.airStrips > 0 && roll < 0.55) code = 'FTR';
+        const cost = unitCost(nid, code);
+        if (n.resources < cost) code = 'INF';
+        if (n.resources < unitCost(nid, code)) break;
+        n.resources -= unitCost(nid, code);
+        t.unitsBuilt++;
+        mergeUnit(t, { nation: nid, code, count: 1, move: 0, active: false, bombed: false });
+      }
+    }
+    // 2. Move land forces toward highest-weighted adjacent target
+    state.tiles.filter(t => t.kind === 'land').forEach(src => {
+      const land = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
+      if (!land.length) return;
+      // Leave garrison in capital
+      if (src.capital && src.nation === nid) {
+        const inf = land.find(u => u.code === 'INF');
+        if (inf && inf.count <= 3 && land.length === 1) return;
+      }
+      let bestDst = null, bestW = -99999;
+      src.adjacent.forEach(ac => {
+        const dst = tileByCode[ac];
+        if (!dst || dst.kind !== 'land') return;
+        if (sideOf(dst.nation) === 'neutral' && dst.value < 2) return;
+        const rw = aiRuleWeight(nid, dst.name);
+        let w = dst.value * 12;
+        if (isHostile(nid, dst.nation)) {
+          const myP = land.reduce((a, u) => a + u.count * UNITS[u.code].atk, 0);
+          const enP = enemyUnitsOf(dst, nid).reduce((a, u) => a + u.count * UNITS[u.code].def, 0);
+          if (enP === 0) w += 180;
+          else if (myP >= enP * 1.1) w += 80;
+          else w -= 120;
+        } else if (dst.nation === nid) {
+          w = -25;
+        }
+        w = (w + rw.add) * rw.mult;
+        if (w > bestW) { bestW = w; bestDst = dst; }
+      });
+      if (bestDst && bestW > 20) {
+        // Detach up to half if capital
+        const moving = land.map(u => ({ ...u, active: true }));
+        src.units.forEach(u => { u.active = moving.some(m => m.uid === u.uid); });
+        if (src.capital && src.nation === nid) {
+          const inf = src.units.find(u => u.nation === nid && u.code === 'INF' && u.active);
+          if (inf && inf.count > 3) {
+            const keep = 3;
+            mergeUnit(src, { nation: nid, code: 'INF', count: keep, move: inf.move, active: false, bombed: false });
+            inf.count -= keep;
+          }
+        }
+        executeMove(src.code, bestDst.code);
+      }
+    });
+  }
+
+  // --- Board DOM Build & Render ---
+  function buildBoardDOM() {
+    const board = document.getElementById('board');
+    board.innerHTML = '';
+    // Authentic Delphi TShape clOlive fill rectangles (Central Asia interior & Caspian gap)
+    [
+      { x: 1824, y: 192, w: 409, h: 449 },
+      { x: 1680, y: 608, w: 33,  h: 25  },
+    ].forEach(r => {
+      const sh = document.createElement('div');
+      sh.style.cssText = `position:absolute;left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:#808000;pointer-events:none;`;
+      board.appendChild(sh);
+    });
+    D.images.forEach(im => {
+      const el = document.createElement('img');
+      el.className = 'continent';
+      el.draggable = false;
+      el.src = im.src;
+      el.style.left = im.x + 'px';
+      el.style.top = im.y + 'px';
+      el.style.width = im.w + 'px';
+      el.style.height = im.h + 'px';
+      board.appendChild(el);
+    });
+    zoneEls = {};
+    state.tiles.forEach(t => {
+      const el = document.createElement('div');
+      el.className = `zone ${t.kind}` + (t.capital ? ' capital-zone' : '');
+      el.style.left = t.x + 'px';
+      el.style.top = t.y + 'px';
+      el.style.width = t.w + 'px';
+      el.style.height = t.h + 'px';
+      el.dataset.code = t.code;
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (dragState.moved) { dragState.moved = false; return; }
+        onZoneClick(t.code);
+      });
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        showUnitListModal(t.code);
+      });
+      board.appendChild(el);
+      zoneEls[t.code] = el;
+    });
+  }
+
+  function spriteFor(nationId, code, forceSide = null) {
+    let pfx = forceSide || 'neutral';
+    if (!forceSide) {
+      const sd = sideOf(nationId);
+      if (sd === 'allies') pfx = 'allies';
+      else if (sd === 'axis') pfx = 'axis';
+      else pfx = 'neutral';
+    }
+    return `assets/u_${pfx}_${code}.png`;
+  }
+
+  function renderMinimap() {
+    const mc = document.getElementById('minimap-canvas');
+    if (!mc) return;
+    const mctx = mc.getContext('2d');
+    mctx.fillStyle = '#000080';
+    mctx.fillRect(0, 0, mc.width, mc.height);
+    const sx = mc.width / D.boardWidth, sy = mc.height / D.boardHeight;
+    // Draw olive land regions
+    mctx.fillStyle = '#808000';
+    D.tiles.forEach(t => {
+      if (t.kind !== 'land') return;
+      mctx.fillRect(t.x * sx, t.y * sy, Math.max(2, t.w * sx), Math.max(2, t.h * sy));
+    });
+    // Draw current viewport box
+    const sc = document.getElementById('map-scroll');
+    const vx = (sc.scrollLeft / zoom) * sx;
+    const vy = (sc.scrollTop / zoom) * sy;
+    const vw = (sc.clientWidth / zoom) * sx;
+    const vh = (sc.clientHeight / zoom) * sy;
+    mctx.strokeStyle = '#ffffff';
+    mctx.lineWidth = 1;
+    mctx.strokeRect(vx, vy, Math.min(mc.width - vx, vw), Math.min(mc.height - vy, vh));
+  }
+
+  // Compute the largest non-overlapping open-water strip inside a sea zone that encloses land islands
+  function computeSeaSafeRect(sea) {
+    const landOverlaps = state.tiles.filter(l => {
+      if (l.kind !== 'land') return false;
+      return sea.x < l.x + l.w && sea.x + sea.w > l.x && sea.y < l.y + l.h && sea.y + sea.h > l.y;
+    });
+    if (!landOverlaps.length) return null;
+    // Build candidate free strips relative to sea (top, bottom, left, right around the union bbox)
+    const ux1 = Math.max(sea.x, Math.min(...landOverlaps.map(l => l.x)));
+    const uy1 = Math.max(sea.y, Math.min(...landOverlaps.map(l => l.y)));
+    const ux2 = Math.min(sea.x + sea.w, Math.max(...landOverlaps.map(l => l.x + l.w)));
+    const uy2 = Math.min(sea.y + sea.h, Math.max(...landOverlaps.map(l => l.y + l.h)));
+    const cands = [
+      { top: 14, left: 2, w: sea.w - 4, h: uy1 - sea.y - 16 },                      // above island
+      { top: uy2 - sea.y + 2, left: 2, w: sea.w - 4, h: (sea.y + sea.h) - uy2 - 4 }, // below island
+      { top: 14, left: 2, w: ux1 - sea.x - 4, h: sea.h - 16 },                       // left of island
+      { top: 14, left: ux2 - sea.x + 2, w: (sea.x + sea.w) - ux2 - 4, h: sea.h - 16 }, // right of island
+    ].filter(r => r.w >= 40 && r.h >= 34);
+    if (!cands.length) return null;
+    cands.sort((a, b) => (b.w * b.h) - (a.w * a.h));
+    return cands[0];
+  }
+
+  function renderBoard() {
+    const nid = curNationId();
+    const sel = selectedCode ? tileByCode[selectedCode] : null;
+    const selActive = sel ? unitsOf(sel, nid, true) : [];
+    const selPortCode = (sel && sel.kind === 'land' && sel.port) ? sel.port : null;
+
+    state.tiles.forEach(t => {
+      const el = zoneEls[t.code];
+      if (!el) return;
+      el.classList.toggle('selected', selectedCode === t.code);
+      el.classList.remove('adj-move', 'adj-attack', 'adj-bombard');
+
+      if (sel && sel.code !== t.code && sel.adjacent.includes(t.code) && !aiBusy) {
+        if (actionMode === 'bombard' && t.kind === 'land' && enemyUnitsOf(t, nid).some(u => UNITS[u.code].cls === 'land')) {
+          el.classList.add('adj-bombard');
+        } else if (selActive.length > 0 && canMove(sel, t, selActive, nid).ok) {
+          if (enemyUnitsOf(t, nid).length > 0 || (t.kind === 'land' && sideOf(t.nation) === 'neutral')) {
+            el.classList.add('adj-attack');
+          } else {
+            el.classList.add('adj-move');
+          }
+        }
+      }
+
+      let html = '';
+      if (t.kind === 'land') {
+        const sd = sideOf(t.nation);
+        html += `<div class="z-top"><span class="z-name-tab ${sd}">${t.capital ? '★ ' : ''}${t.name}</span><span class="z-val-box">${t.value}</span></div>`;
+      } else {
+        html += `<div class="z-sea-tag">${t.code}</div>`;
+      }
+
+      // Row 1: Facilities (Factory / AA Gun / Air Strip — separate white count box BELOW icon!)
+      let body = '';
+      if (t.kind === 'land' && (t.factories > 0 || t.aaGuns > 0 || t.airStrips > 0)) {
+        let infra = '';
+        if (t.factories > 0) {
+          const ic = t.unitsBuilt >= t.factories ? 'imFactoryUsed.png' : 'imFactory.png';
+          infra += `<div class="icon-stack"><img class="ic-infra" src="assets/${ic}" /><span class="cnt-box infra">${t.factories}</span></div>`;
+        }
+        if (t.aaGuns > 0) {
+          infra += `<div class="icon-stack"><img class="ic-infra" src="assets/imAAGun.png" /><span class="cnt-box infra">${t.aaGuns}</span></div>`;
+        }
+        if (t.airStrips > 0) {
+          infra += `<div class="icon-stack"><img class="ic-infra" src="assets/imAirStrips.png" /><span class="cnt-box infra">${t.airStrips}</span></div>`;
+        }
+        body += `<div class="z-row">${infra}</div>`;
+      }
+
+      // Row 2: All units in zone by side color (blue / red / gray) — number BELOW icon!
+      const aggAll = {};
+      t.units.forEach(u => {
+        if (u.count <= 0) return;
+        const sd = sideOf(u.nation);
+        const k = `${sd}_${u.code}`;
+        if (!aggAll[k]) aggAll[k] = { side: sd, code: u.code, count: 0 };
+        aggAll[k].count += u.count;
+      });
+      const orderIdx = c => UNIT_ORDER.indexOf(c);
+      const allList = Object.values(aggAll).sort((a, b) => orderIdx(a.code) - orderIdx(b.code));
+      if (allList.length) {
+        const row2 = allList.map(g =>
+          `<div class="icon-stack" title="${g.side.toUpperCase()} ${UNITS[g.code].name}: ${g.count}"><img class="ic-unit" src="${spriteFor(null, g.code, g.side)}" /><span class="cnt-box ${g.side}">${g.count}</span></div>`
+        ).join('');
+        body += `<div class="z-row">${row2}</div>`;
+      }
+
+      // Row 3: Current player's ACTIVE units (green sprites + white count box BELOW icon!)
+      const aggSelf = {};
+      let minMv = null;
+      t.units.forEach(u => {
+        if (u.count <= 0 || u.nation !== nid || !u.active) return;
+        if (!aggSelf[u.code]) aggSelf[u.code] = { code: u.code, count: 0 };
+        aggSelf[u.code].count += u.count;
+        if (minMv === null || u.move < minMv) minMv = u.move;
+      });
+      const selfList = Object.values(aggSelf).sort((a, b) => orderIdx(a.code) - orderIdx(b.code));
+      if (selfList.length) {
+        const row3 = selfList.map(g =>
+          `<div class="icon-stack" title="Active ${UNITS[g.code].name}: ${g.count}"><img class="ic-unit" src="${spriteFor(null, g.code, 'self')}" /><span class="cnt-box self">${g.count}</span></div>`
+        ).join('');
+        body += `<div class="z-row">${row3}</div>`;
+      }
+
+      if (body) {
+        const safe = (t.kind === 'sea') ? computeSeaSafeRect(t) : null;
+        if (safe) {
+          html += `<div class="z-body" style="position:absolute;left:${safe.left}px;top:${safe.top}px;width:${safe.w}px;max-height:${safe.h}px;padding:1px;overflow:hidden;">${body}</div>`;
+        } else {
+          html += `<div class="z-body">${body}</div>`;
+        }
+      }
+      if (selfList.length && minMv !== null) {
+        html += `<div class="z-mv">M:${minMv}</div>`;
+      }
+      if (selPortCode === t.code) {
+        html += `<img class="z-anchor" src="assets/imAnchor.png" alt="Port" />`;
+      }
+      el.innerHTML = html;
+    });
+
+    document.getElementById('map-scroll').classList.toggle('moving-mode', !!actionMode || selActive.length > 0);
+    renderMinimap();
+  }
+
+  function renderBar() {
+    const n = curNation();
+    document.getElementById('flag-player').src = n.flag;
+    document.getElementById('lbl-player').textContent = n.name;
+    document.getElementById('lbl-player').style.color = n.side === 'axis' ? '#800000' : '#000080';
+    document.getElementById('lbl-rp-num').textContent = Math.round(n.resources);
+    const pct = Math.min(100, Math.round(n.commit * 100));
+    const gf = document.getElementById('gauge-fill');
+    gf.style.width = pct + '%';
+    gf.style.background = n.side === 'axis' ? '#800000' : '#000080';
+    document.getElementById('gauge-text').textContent = `${pct}%`;
+
+    const ax = axisScore();
+    document.getElementById('sb-score').textContent = `Turn ${state.turn} · Axis: ${ax} (Win≥120 / Lose≤40)`;
+    document.getElementById('sb-msg').textContent = state.msg;
+
+    const sel = selectedCode ? tileByCode[selectedCode] : null;
+    if (sel) {
+      const zn = sel.kind === 'land' ? state.nations[sel.nation] : n;
+      document.getElementById('flag-zone').src = sel.kind === 'land' ? zn.flag : 'assets/imAnchor.png';
+      document.getElementById('lbl-zone').textContent = sel.kind === 'land' ? sel.name : `Sea ${sel.code}`;
+    } else {
+      document.getElementById('lbl-zone').textContent = 'No zone';
+    }
+
+    const act = sel ? unitsOf(sel, n.id, true) : [];
+    const res = sel ? sel.units.filter(u => u.nation === n.id && !u.active) : [];
+    const canOwn = sel && sel.kind === 'land' && sel.nation === n.id && !aiBusy && !state.winner;
+
+    document.getElementById('btn-build-units').disabled = !canOwn || sel.factories <= 0 || sel.unitsBuilt >= sel.factories;
+    document.getElementById('btn-build-fac').disabled = !canOwn || n.resources < 8;
+    document.getElementById('btn-build-aa').disabled = !canOwn || n.resources < 4;
+    document.getElementById('btn-build-strip').disabled = !canOwn || n.resources < 4;
+    document.getElementById('btn-act-res').disabled = !(sel && (act.length || res.length)) || aiBusy;
+    document.getElementById('btn-swap').disabled = !(sel && (act.length || res.length)) || aiBusy;
+    document.getElementById('btn-only-land').disabled = !(sel && (act.length || res.length)) || aiBusy;
+    document.getElementById('btn-only-air').disabled = !(sel && (act.length || res.length)) || aiBusy;
+    document.getElementById('btn-only-sea').disabled = !(sel && (act.length || res.length)) || aiBusy;
+    document.getElementById('btn-bomb').disabled = !(sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
+    document.getElementById('btn-bombard').disabled = !(sel && sel.kind === 'sea' && sel.units.some(u => u.nation === n.id && u.code === 'BTL' && !u.bombed));
+    document.getElementById('btn-bombard').classList.toggle('active-mode', actionMode === 'bombard');
+    document.getElementById('btn-air-strike').disabled = !(sel && act.length && act.every(u => UNITS[u.code].cls === 'air'));
+    document.getElementById('btn-air-strike').classList.toggle('active-mode', actionMode === 'airstrike');
+    document.getElementById('btn-abomb').disabled = !(n.hasAtomBomb && sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
+    document.getElementById('btn-atom-res').disabled = n.hasAtomBomb || n.resources < 2 || aiBusy;
+    document.getElementById('btn-atom-res').textContent = n.hasAtomBomb ? 'A-Bomb READY' : 'Atom Res (2)';
+    document.getElementById('btn-kamikaze').disabled = !(n.id === 'JAP' && state.turn >= 4 && sel && act.some(u => u.code === 'FTR'));
+    document.getElementById('btn-kamikaze').classList.toggle('active-mode', actionMode === 'kamikaze');
+    document.getElementById('btn-end-turn').disabled = aiBusy || !!state.winner;
+    syncAudioUI();
+  }
+
+  function renderAll() { renderBoard(); renderBar(); }
+
+  function setZoom(z) {
+    zoom = Math.max(0.3, Math.min(1.5, z));
+    const bs = document.getElementById('board-scale');
+    bs.style.transform = `scale(${zoom})`;
+    bs.style.width = Math.round(D.boardWidth * zoom) + 'px';
+    bs.style.height = Math.round(D.boardHeight * zoom) + 'px';
+  }
+
+  function centerOnTile(t) {
+    const sc = document.getElementById('map-scroll');
+    const cx = (t.x + t.w / 2) * zoom;
+    const cy = (t.y + t.h / 2) * zoom;
+    sc.scrollLeft = Math.max(0, cx - sc.clientWidth / 2);
+    sc.scrollTop = Math.max(0, cy - sc.clientHeight / 2);
+  }
+
+  function centerOnCapital(nid) {
+    const cap = state.tiles.find(t => t.kind === 'land' && t.nation === nid && t.capital) || state.tiles.find(t => t.kind === 'land' && t.nation === nid);
+    if (cap) { selectedCode = cap.code; centerOnTile(cap); }
+  }
+
+  function onZoneClick(code) {
+    if (aiBusy) return;
+    const nid = curNationId();
+    const dst = tileByCode[code];
+    if (selectedCode && selectedCode !== code) {
+      const src = tileByCode[selectedCode];
+      if (actionMode === 'bombard') { doShoreBombard(src, dst); return; }
+      const act = unitsOf(src, nid, true);
+      if (act.length > 0 && src.adjacent.includes(code) && canMove(src, dst, act, nid).ok) {
+        executeMove(selectedCode, code, { airStrike: actionMode === 'airstrike', kamikaze: actionMode === 'kamikaze' });
+        return;
+      }
+    }
+    actionMode = null;
+    selectedCode = code;
+    setMsg(`Selected ${dst.kind === 'land' ? dst.name : 'Sea Zone ' + dst.code}.`);
+    renderAll();
+  }
+
+  // --- Modals ---
+  function openModal(title, content, buttons = [], opts = {}) {
+    document.getElementById('modal-title').textContent = title;
+    const b = document.getElementById('modal-body');
+    const f = document.getElementById('modal-footer');
+    b.innerHTML = '';
+    if (typeof content === 'string') b.innerHTML = content; else b.appendChild(content);
+    f.innerHTML = '';
+    buttons.forEach(btn => {
+      const el = document.createElement('button');
+      el.className = 'win-btn' + (btn.primary ? ' primary' : '');
+      el.textContent = btn.label;
+      el.onclick = btn.onClick;
+      f.appendChild(el);
+    });
+    b.style.padding = opts.flush ? '0' : '10px';
+    f.style.display = buttons.length ? 'flex' : 'none';
+    document.getElementById('modal-backdrop').classList.remove('hidden');
+  }
+  function closeModal() { document.getElementById('modal-backdrop').classList.add('hidden'); }
+  function showConfirm(title, html, onYes) {
+    openModal(title, `<div style="max-width:340px;line-height:1.4;">${html}</div>`, [
+      { label: 'No', onClick: closeModal },
+      { label: 'Yes', primary: true, onClick: () => { closeModal(); onYes(); } },
+    ]);
+  }
+
+  function showSplash() {
+    const hasSave = !!localStorage.getItem(SAVE_KEY);
+    const el = document.createElement('div');
+    el.className = 'splash-wrap';
+    el.innerHTML = `
+      <img src="assets/splash.png" alt="WinWar II 3.0" />
+      <div class="splash-title">
+        <h1>WinWar II</h1>
+        <p>Version 3.0 · Web Port (Fingal's Cave BGM)</p>
+      </div>
+      <div class="splash-btns">
+        <button class="win-btn primary" id="sp-new">Begin a New Game...</button>
+        <button class="win-btn" id="sp-quick">Quick Play (Germany vs AI)</button>
+        <button class="win-btn" id="sp-usa">Quick Play (USA vs AI)</button>
+        <button class="win-btn" id="sp-load" ${hasSave ? '' : 'disabled'}>Load Saved Game</button>
+        <button class="win-btn" id="sp-about">About WinWar II 3.0...</button>
+      </div>
+    `;
+    openModal('WinWar II 3.0', el, [], { flush: true });
+    el.querySelector('#sp-new').onclick = () => { closeModal(); showNewGameModal(); };
+    el.querySelector('#sp-quick').onclick = () => { closeModal(); startNewGame({ humans: { GER: true } }); };
+    el.querySelector('#sp-usa').onclick = () => { closeModal(); startNewGame({ humans: { USA: true } }); };
+    el.querySelector('#sp-load').onclick = () => { closeModal(); loadGame(); };
+    el.querySelector('#sp-about').onclick = showAboutModal;
+  }
+
+  function showNewGameModal() {
+    const humans = { GER: true };
+    const el = document.createElement('div');
+    el.innerHTML = `
+      <div class="ng-grid">
+        <div class="ng-side allies"><h3>Allies</h3><div id="ng-a"></div></div>
+        <div class="ng-side axis"><h3>Axis</h3><div id="ng-x"></div></div>
+      </div>
+      <div style="display:flex;gap:12px;align-items:center;margin-bottom:6px;">
+        <label>Allied Prod %: <input type="number" id="ng-ap" value="100" min="25" max="300" style="width:56px;" /></label>
+        <label>Axis Prod %: <input type="number" id="ng-xp" value="100" min="25" max="300" style="width:56px;" /></label>
+        <label><input type="checkbox" id="ng-ffa" /> Free For All</label>
+      </div>
+    `;
+    ['USA','UK','RUS','FRA','GER','IT','JAP'].forEach(id => {
+      const n = D.nations[id];
+      const row = document.createElement('div');
+      row.className = 'ng-row';
+      row.innerHTML = `<img src="${n.flag}" /><strong>${n.name}</strong><button class="win-btn">${humans[id] ? 'Human' : 'Computer'}</button>`;
+      row.querySelector('button').onclick = (e) => {
+        humans[id] = !humans[id];
+        e.target.textContent = humans[id] ? 'Human' : 'Computer';
+      };
+      (n.side === 'allies' ? el.querySelector('#ng-a') : el.querySelector('#ng-x')).appendChild(row);
+    });
+    openModal('New Game Options', el, [
+      { label: 'Cancel', onClick: closeModal },
+      { label: 'Start Game', primary: true, onClick: () => {
+        if (!Object.values(humans).some(Boolean)) { showToast('Pick at least one Human player.'); return; }
+        closeModal();
+        startNewGame({
+          humans,
+          alliedProd: Number(el.querySelector('#ng-ap').value) / 100,
+          axisProd: Number(el.querySelector('#ng-xp').value) / 100,
+          freeForAll: el.querySelector('#ng-ffa').checked,
+        });
+      }},
+    ]);
+  }
+
+  function startNewGame(cfg) {
+    state = makeInitialState(cfg);
+    rebuildTileIndex();
+    buildBoardDOM();
+    runProduction(curNationId());
+    if (curNation().human) {
+      centerOnCapital(curNationId());
+      renderAll();
+      showProductionModal(curNationId());
+    } else {
+      aiBusy = true;
+      renderAll();
+      setTimeout(() => { runAI(curNationId()); aiBusy = false; advanceTurn(); }, 250);
+    }
+    syncAudioUI();
+  }
+
+  function showProductionModal(nid) {
+    const n = state.nations[nid];
+    const p = n.lastProd || { prev: 0, gross: 0, bombRepair: 0, blockaded: 0, granted: 0, commitPct: 100, total: Math.round(n.resources) };
+    const html = `
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px;border:1px solid #808080;box-shadow:inset 1px 1px 0 #fff;">
+        <img src="${n.flag}" style="width:31px;height:19px;image-rendering:pixelated;" />
+        <div>
+          <div style="font-family:'Times New Roman',serif;font-size:18px;font-weight:bold;text-decoration:underline;color:#000080;">${n.name}</div>
+          <div style="font-size:10px;">Turn ${state.turn} · National Commitment: ${p.commitPct}%</div>
+        </div>
+      </div>
+      <div class="prod-grid">
+        <span>Unspent From Last Turn:</span><span class="prod-val">${p.prev}</span>
+        <span>Gross Production:</span><span class="prod-val">${p.gross}</span>
+        <span>Bombing Repair:</span><span class="prod-val bad">-${p.bombRepair}</span>
+        <span>Submarine Blockade:</span><span class="prod-val bad">-${p.blockaded}</span>
+        <span>Resources Granted:</span><span class="prod-val">+${p.granted}</span>
+        <span>Total Available:</span><span class="prod-val">${p.total}</span>
+      </div>
+    `;
+    openModal('Production Summary', html, [{ label: 'OK', primary: true, onClick: closeModal }]);
+  }
+
+  function showBuildUnitsModal() {
+    const t = tileByCode[selectedCode];
+    const n = curNation();
+    if (!t || t.kind !== 'land' || t.nation !== n.id) return;
+    let remFac = t.factories - t.unitsBuilt;
+    let remRP = Math.round(n.resources);
+    const hasPort = !!t.port && !!tileByCode[t.port];
+    const qty = Object.fromEntries(UNIT_ORDER.map(c => [c, 0]));
+    let selected = 'INF';
+    const el = document.createElement('div');
+
+    const commitBuild = (intoActive) => {
+      const entries = Object.entries(qty).filter(([, q]) => q > 0);
+      if (!entries.length) { closeModal(); return; }
+      let built = 0;
+      entries.forEach(([code, q]) => {
+        const ut = UNITS[code];
+        const dst = ut.cls === 'sea' ? tileByCode[t.port] : t;
+        n.resources -= unitCost(n.id, code) * q;
+        t.unitsBuilt += q;
+        mergeUnit(dst, { nation: n.id, code, count: q, move: 0, active: intoActive, bombed: false });
+        built += q;
+      });
+      playSfx('goodmov');
+      setMsg(`Built ${built} unit(s) into ${intoActive ? 'Active' : 'Reserves'} at ${t.name}.`);
+      closeModal(); renderAll();
+    };
+
+    const redraw = () => {
+      const u = UNITS[selected];
+      const uCost = unitCost(n.id, selected);
+      el.innerHTML = `
+        <div class="bf-grid">
+          <div>
+            <div style="margin-bottom:2px;font-weight:bold;">Unit Types</div>
+            <div class="bevel-field bf-list" id="bf-types"></div>
+          </div>
+          <div>
+            <div style="margin-bottom:2px;font-weight:bold;">Quantity to Build <small style="font-weight:normal;">(click -1)</small></div>
+            <div class="bevel-field bf-list" id="bf-qty"></div>
+          </div>
+          <div>
+            <div class="bf-detail-head">
+              <img src="assets/u_self_${selected}.png" />
+              <span>${u.name}</span>
+            </div>
+            <div class="bf-stats">
+              <span>Attack Strength:</span><span class="bf-stat-val">${u.atk}</span>
+              <span>Defense Strength:</span><span class="bf-stat-val">${u.def}</span>
+              <span>Movement Rate:</span><span class="bf-stat-val">${u.move}</span>
+              <span>Cost:</span><span class="bf-stat-val">${uCost}</span>
+            </div>
+            <div class="bf-desc">${UNIT_DESCS[selected]}${u.cls === 'sea' && !hasPort ? '<br /><strong>(Requires a Port!)</strong>' : ''}</div>
+          </div>
+        </div>
+        <div class="bf-summary">
+          <span>Available Resources: <span class="bf-stat-val" style="padding:2px 8px;">${remRP}</span></span>
+          <span>Available Factories: <span class="bf-stat-val" style="padding:2px 8px;">${remFac}</span></span>
+          ${hasPort ? `<span style="font-weight:normal;color:#333;">Port: <strong>${t.port}</strong></span>` : ''}
+        </div>
+        <div class="bf-btns">
+          <button class="win-btn" id="bf-res">Build into Reserves</button>
+          <button class="win-btn primary" id="bf-act">Build into Active</button>
+          <button class="win-btn" id="bf-cancel">Cancel</button>
+        </div>
+      `;
+      const tl = el.querySelector('#bf-types');
+      const ql = el.querySelector('#bf-qty');
+      UNIT_ORDER.forEach(code => {
+        const ut = UNITS[code];
+        const cost = unitCost(n.id, code);
+        const canAdd = remFac > 0 && remRP >= cost && (ut.cls !== 'sea' || hasPort);
+        const r1 = document.createElement('div');
+        r1.className = 'bf-row' + (selected === code ? ' selected' : '') + (!canAdd && qty[code] === 0 ? ' disabled' : '');
+        r1.innerHTML = `<img src="assets/u_self_${code}.png" /><span>${ut.name}:</span><span class="bf-num">${cost}</span>`;
+        r1.onclick = () => {
+          selected = code;
+          if (canAdd) { qty[code]++; remFac--; remRP -= cost; }
+          redraw();
+        };
+        tl.appendChild(r1);
+
+        const r2 = document.createElement('div');
+        r2.className = 'bf-row' + (selected === code ? ' selected' : '');
+        r2.innerHTML = `<img src="assets/u_self_${code}.png" /><span>${ut.name}:</span><span class="bf-num">${qty[code]}</span>`;
+        r2.onclick = () => {
+          selected = code;
+          if (qty[code] > 0) { qty[code]--; remFac++; remRP += cost; }
+          redraw();
+        };
+        ql.appendChild(r2);
+      });
+      el.querySelector('#bf-res').onclick = () => commitBuild(false);
+      el.querySelector('#bf-act').onclick = () => commitBuild(true);
+      el.querySelector('#bf-cancel').onclick = closeModal;
+    };
+    redraw();
+    openModal(`Build Forces — ${t.name}`, el, []);
+  }
+
+  function showActResModal() {
+    const t = tileByCode[selectedCode];
+    const nid = curNationId();
+    if (!t) return;
+    const mine = t.units.filter(u => u.nation === nid && u.count > 0);
+    const el = document.createElement('div');
+    el.innerHTML = `<div class="note-box">Toggle each unit stack between <strong>Active</strong> (moves) and <strong>Reserve</strong> (stays put, preserves its move points).</div>`;
+    mine.forEach(u => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:5px;';
+      row.innerHTML = `<img src="${spriteFor(nid, u.code)}" style="width:21px;height:21px;image-rendering:pixelated;" />
+        <span style="min-width:110px;">${UNITS[u.code].name} ×${u.count} <small>(mv ${u.move})</small></span>
+        <button class="win-btn">${u.active ? 'ACTIVE' : 'RESERVE'}</button>`;
+      row.querySelector('button').onclick = (e) => {
+        u.active = !u.active;
+        e.target.textContent = u.active ? 'ACTIVE' : 'RESERVE';
+        renderAll();
+      };
+      el.appendChild(row);
+    });
+    openModal(`Actives & Reserves — ${t.name}`, el, [{ label: 'Close', primary: true, onClick: closeModal }]);
+  }
+
+  function showUnitListModal(code) {
+    const t = tileByCode[code || selectedCode];
+    if (!t) return;
+    const rows = t.units.map(u => `<tr><td><img src="${state.nations[u.nation].flag}" style="width:22px;height:13px;vertical-align:middle;margin-right:4px;" />${state.nations[u.nation].name}</td><td><img src="${spriteFor(u.nation, u.code)}" style="width:16px;height:16px;vertical-align:middle;margin-right:4px;" />${UNITS[u.code].name}</td><td class="num">${u.count}</td><td class="num">${u.move}</td><td>${u.active ? 'Active' : 'Reserve'}</td></tr>`).join('');
+    openModal(`Unit List — ${t.name}`, rows ? `<table class="ww-table"><tr><th>Nation</th><th>Unit</th><th class="num">Qty</th><th class="num">Move</th><th>Status</th></tr>${rows}</table>` : '<div>No units in this zone.</div>', [
+      { label: 'Close', primary: true, onClick: closeModal },
+    ]);
+  }
+
+  function showDeploymentModal() {
+    const nid = curNationId();
+    const groups = state.tiles.filter(t => t.units.some(u => u.nation === nid));
+    const unbased = findUnbasedAir(nid);
+    const el = document.createElement('div');
+    el.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;min-width:380px;">
+      <div><strong>Your Forces (${groups.length})</strong><div class="bevel-field" style="height:220px;overflow:auto;" id="dp-l"></div></div>
+      <div><strong style="color:#800000;">Unbased Aircraft (${unbased.length})</strong><div class="bevel-field" style="height:220px;overflow:auto;" id="dp-r"></div></div>
+    </div>`;
+    groups.forEach(t => {
+      const cnt = t.units.filter(u => u.nation === nid).reduce((a, u) => a + u.count, 0);
+      const d = document.createElement('div');
+      d.className = 'build-item';
+      d.innerHTML = `<span>${t.name}</span><span style="margin-left:auto;">${cnt} units</span>`;
+      d.onclick = () => { selectedCode = t.code; centerOnTile(t); renderAll(); closeModal(); };
+      el.querySelector('#dp-l').appendChild(d);
+    });
+    unbased.forEach(({ tile, ftrs, bmbs }) => {
+      const d = document.createElement('div');
+      d.className = 'build-item';
+      d.innerHTML = `<span style="color:#800000;">${tile.name}</span><span style="margin-left:auto;">${ftrs}F / ${bmbs}B</span>`;
+      d.onclick = () => { selectedCode = tile.code; centerOnTile(tile); renderAll(); closeModal(); };
+      el.querySelector('#dp-r').appendChild(d);
+    });
+    openModal('Deployment List', el, [{ label: 'Close', primary: true, onClick: closeModal }]);
+  }
+
+  function showGrantModal() {
+    const n = curNation();
+    const allies = Object.values(state.nations).filter(x => x.side === n.side && x.id !== n.id);
+    const el = document.createElement('div');
+    el.innerHTML = `<div class="note-box">Grant resources to an ally (arrives at the start of their next turn). Available: <strong>${Math.round(n.resources)} RP</strong>.</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <select id="gr-to">${allies.map(a => `<option value="${a.id}">${a.name}</option>`).join('')}</select>
+        <input type="number" id="gr-amt" min="1" max="${Math.floor(n.resources)}" value="${Math.min(5, Math.floor(n.resources))}" style="width:70px;" /> RP
+      </div>`;
+    openModal('Grant Resources', el, [
+      { label: 'Cancel', onClick: closeModal },
+      { label: 'Grant', primary: true, onClick: () => {
+        const amt = Math.min(Math.floor(n.resources), Math.max(0, Number(el.querySelector('#gr-amt').value)));
+        const to = state.nations[el.querySelector('#gr-to').value];
+        if (!to || amt <= 0) { closeModal(); return; }
+        n.resources -= amt;
+        to.grantedPending = (to.grantedPending || 0) + amt;
+        setMsg(`Granted ${amt} RP to ${to.name}.`);
+        closeModal(); renderBar();
+      }},
+    ]);
+  }
+
+  function showCombatModal(res, fromName, toName) {
+    const fmt = (obj) => Object.keys(obj).length
+      ? Object.entries(obj).map(([c, n]) => `<div>${UNITS[c].name}: <strong style="color:#800000;">-${n}</strong></div>`).join('')
+      : '<div style="color:#666;">None</div>';
+    openModal('Battle Results', `
+      <div class="note-box"><strong>${fromName} → ${toName}</strong>${res.notes.length ? '<br />' + res.notes.join('<br />') : ''}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;min-width:300px;">
+        <div class="bevel-field" style="padding:6px;"><strong>Attacker (${state.nations[res.attNat].name})</strong><hr />${fmt(res.attLosses)}</div>
+        <div class="bevel-field" style="padding:6px;"><strong>Defender (${state.nations[res.defNat].name})</strong><hr />${fmt(res.defLosses)}</div>
+      </div>`, [{ label: 'Close', primary: true, onClick: closeModal }]);
+  }
+
+  function showScoresModal() {
+    const ax = axisScore(), al = alliesScore();
+    const rows = TURN_ORDER.map(id => {
+      const n = state.nations[id];
+      const val = state.tiles.reduce((s, t) => s + (t.kind === 'land' && t.nation === id ? t.value : 0), 0);
+      return `<tr><td><img src="${n.flag}" style="width:22px;height:13px;vertical-align:middle;margin-right:4px;" />${n.name}</td><td>${n.side}</td><td class="num">${val}</td><td class="num">${Math.round(n.commit * 100)}%</td><td class="num">${Math.round(n.resources)}</td></tr>`;
+    }).join('');
+    openModal(`Scores — Turn ${state.turn}`, `
+      <div class="note-box"><strong>Allies: ${al}</strong> &nbsp;|&nbsp; <strong>Axis: ${ax}</strong> &nbsp;(Axis wins ≥120 · Allies win ≤40)</div>
+      <table class="ww-table"><tr><th>Nation</th><th>Side</th><th class="num">Zones Val</th><th class="num">Commit</th><th class="num">RP</th></tr>${rows}</table>`,
+      [{ label: 'OK', primary: true, onClick: closeModal }]);
+  }
+
+  function showHelpModal() {
+    const rows = UNIT_ORDER.map(c => {
+      const u = UNITS[c];
+      return `<tr><td><img src="assets/u_self_${c}.png" style="width:18px;height:18px;vertical-align:middle;margin-right:4px;" />${u.name}</td><td>${u.cls}</td><td class="num">${u.cost}</td><td class="num">${u.atk}</td><td class="num">${u.def}</td><td class="num">${u.move}</td></tr>`;
+    }).join('');
+    openModal('WinWar II 3.0 — Rules & Unit Stats', `
+      <div class="note-box" style="max-width:460px;">
+        <strong>Victory:</strong> Axis wins at total zone value <strong>≥ 120</strong>; Allies win at <strong>≤ 40</strong>.<br />
+        <strong>Discounts:</strong> Germany gets Fighters (5), Bombers (10), Subs (5). Japan gets Transports (3).<br />
+        <strong>Buildings:</strong> Factory = 8 RP, AA Gun = 4 RP, Air Strip = 4 RP.<br />
+        <strong>Special:</strong> Subs strike first & halve attacker strength. Transports carry 2 INF / 1 ARM. Fighters need Airstrip or Carrier (4). Bombers need Airstrip. USA starts at 40% commitment, USSR at 60%.
+      </div>
+      <table class="ww-table"><tr><th>Unit</th><th>Class</th><th class="num">Cost</th><th class="num">Atk</th><th class="num">Def</th><th class="num">Move</th></tr>${rows}</table>`,
+      [{ label: 'Close', primary: true, onClick: closeModal }]);
+  }
+
+  function showAboutModal() {
+    openModal('About WinWar II 3.0', `<div style="display:flex;gap:12px;align-items:center;max-width:360px;">
+      <img src="assets/about_icon.png" style="width:48px;height:48px;image-rendering:pixelated;" />
+      <div>
+        <div style="font-family:'Times New Roman',serif;font-size:18px;font-weight:bold;color:#000080;">WinWar II 3.0</div>
+        <div>Original © 1995 Silicon Commander Games</div>
+        <div style="font-size:10px;color:#444;margin-top:4px;">Web port built from the extracted 1995 WinWar II 3.0 assets: 16 regional continent maps, 114 zones, 36 unit sprites, 9 WAV effects, <code>rules.txt</code> AI weights, and the original <strong>Fingal's Cave</strong> MIDI (<code>fingal.mid</code>).</div>
+      </div>
+    </div>`, [{ label: 'OK', primary: true, onClick: closeModal }]);
+  }
+
+  // --- Save / Load ---
+  function saveGame() {
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); showToast('Saved to browser!'); }
+    catch (e) { showToast('Save failed: ' + e.message); }
+  }
+  function loadGame() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) { showToast('No save found.'); return; }
+      state = JSON.parse(raw);
+      rebuildTileIndex(); buildBoardDOM();
+      centerOnCapital(curNationId());
+      renderAll();
+      showToast(`Loaded Turn ${state.turn} (${curNation().name}).`);
+    } catch (e) { showToast('Load failed.'); }
+  }
+  function exportSave() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' }));
+    a.download = `winwar2_v3_turn${state.turn}.json`;
+    a.click();
+  }
+
+  // --- Events ---
+  function wireUI() {
+    document.querySelectorAll('.menu-item > .menu-trigger').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const it = btn.parentElement;
+        const open = it.classList.contains('open');
+        document.querySelectorAll('.menu-item').forEach(m => m.classList.remove('open'));
+        if (!open) it.classList.add('open');
+      };
+    });
+    document.addEventListener('click', () => document.querySelectorAll('.menu-item').forEach(m => m.classList.remove('open')));
+    document.querySelectorAll('.menu-option').forEach(opt => {
+      opt.onclick = () => {
+        const a = opt.dataset.action;
+        if (a === 'new-game') showNewGameModal();
+        else if (a === 'load-save') loadGame();
+        else if (a === 'save-game') saveGame();
+        else if (a === 'export-save') exportSave();
+        else if (a === 'import-save') document.getElementById('import-file-input').click();
+        else if (a === 'show-splash') showSplash();
+        else if (a === 'view-production') showProductionModal(curNationId());
+        else if (a === 'view-scores') showScoresModal();
+        else if (a === 'view-deployment') showDeploymentModal();
+        else if (a === 'view-units') showUnitListModal();
+        else if (a === 'center-capital') { centerOnCapital(curNationId()); renderAll(); }
+        else if (a === 'toggle-music') { state.options.music = !state.options.music; syncAudioUI(); }
+        else if (a === 'toggle-sound') { state.options.sound = !state.options.sound; syncAudioUI(); }
+        else if (a === 'toggle-drag') { state.options.dragScroll = !state.options.dragScroll; syncAudioUI(); }
+        else if (a === 'toggle-auto') { state.options.autoScroll = !state.options.autoScroll; syncAudioUI(); }
+        else if (a === 'help-rules') showHelpModal();
+        else if (a === 'help-about') showAboutModal();
+      };
+    });
+
+    document.getElementById('import-file-input').onchange = (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      const r = new FileReader();
+      r.onload = () => { state = JSON.parse(r.result); rebuildTileIndex(); buildBoardDOM(); renderAll(); };
+      r.readAsText(f); e.target.value = '';
+    };
+
+    document.getElementById('btn-music').onclick = () => { state.options.music = !state.options.music; syncAudioUI(); };
+    document.getElementById('btn-sound').onclick = () => { state.options.sound = !state.options.sound; syncAudioUI(); };
+    document.getElementById('btn-auto').onclick = () => { state.options.autoScroll = !state.options.autoScroll; syncAudioUI(); };
+    document.getElementById('btn-help').onclick = showHelpModal;
+    document.getElementById('minimap-wrap').onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      const fx = (e.clientX - r.left) / r.width;
+      const fy = (e.clientY - r.top) / r.height;
+      const sc = document.getElementById('map-scroll');
+      sc.scrollLeft = Math.max(0, fx * D.boardWidth * zoom - sc.clientWidth / 2);
+      sc.scrollTop = Math.max(0, fy * D.boardHeight * zoom - sc.clientHeight / 2);
+      renderMinimap();
+    };
+    document.getElementById('map-scroll').addEventListener('scroll', renderMinimap);
+    document.getElementById('btn-zoom-out').onclick = () => { setZoom(zoom - 0.15); renderMinimap(); };
+    document.getElementById('btn-zoom-in').onclick = () => { setZoom(zoom + 0.15); renderMinimap(); };
+    document.getElementById('btn-zoom-half').onclick = () => { setZoom(0.5); renderMinimap(); };
+    document.getElementById('btn-zoom-1x').onclick = () => { setZoom(1.0); renderMinimap(); };
+    document.getElementById('btn-zoom-fit').onclick = () => {
+      const sc = document.getElementById('map-scroll');
+      setZoom(Math.min(sc.clientWidth / D.boardWidth, sc.clientHeight / D.boardHeight));
+      renderMinimap();
+    };
+
+    const sc = document.getElementById('map-scroll');
+    sc.addEventListener('dragstart', (e) => e.preventDefault());
+    sc.addEventListener('mousedown', (e) => {
+      if (!state.options.dragScroll || e.button !== 0) return;
+      e.preventDefault();
+      dragState = { active: true, moved: false, sx: e.clientX, sy: e.clientY, sl: sc.scrollLeft, st: sc.scrollTop };
+      sc.classList.add('dragging');
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragState.active) return;
+      const dx = e.clientX - dragState.sx, dy = e.clientY - dragState.sy;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragState.moved = true;
+      sc.scrollLeft = dragState.sl - dx; sc.scrollTop = dragState.st - dy;
+    });
+    window.addEventListener('mouseup', () => { dragState.active = false; sc.classList.remove('dragging'); });
+
+    document.addEventListener('pointerdown', () => {
+      if (!bgmStarted && state?.options.music && bgm?.paused) syncAudioUI();
+    }, { once: true });
+
+    // Command bar buttons
+    document.getElementById('btn-build-units').onclick = showBuildUnitsModal;
+    document.getElementById('btn-build-fac').onclick = () => {
+      const t = tileByCode[selectedCode], n = curNation();
+      if (!t || t.nation !== n.id || n.resources < 8) return;
+      n.resources -= 8; t.factories++; playSfx('goodmov'); setMsg(`Built Factory in ${t.name}.`); renderAll();
+    };
+    document.getElementById('btn-build-aa').onclick = () => {
+      const t = tileByCode[selectedCode], n = curNation();
+      if (!t || t.nation !== n.id || n.resources < 4) return;
+      n.resources -= 4; t.aaGuns++; playSfx('goodmov'); setMsg(`Built AA Gun in ${t.name}.`); renderAll();
+    };
+    document.getElementById('btn-build-strip').onclick = () => {
+      const t = tileByCode[selectedCode], n = curNation();
+      if (!t || t.nation !== n.id || n.resources < 4) return;
+      n.resources -= 4; t.airStrips++; playSfx('goodmov'); setMsg(`Built Air Strip in ${t.name}.`); renderAll();
+    };
+    document.getElementById('btn-act-res').onclick = showActResModal;
+    document.getElementById('btn-swap').onclick = () => {
+      const t = tileByCode[selectedCode]; if (!t) return;
+      const nid = curNationId();
+      t.units.forEach(u => { if (u.nation === nid) u.active = !u.active; });
+      renderAll();
+    };
+    const filterClass = (cls) => {
+      const t = tileByCode[selectedCode]; if (!t) return;
+      const nid = curNationId();
+      t.units.forEach(u => { if (u.nation === nid) u.active = (UNITS[u.code].cls === cls); });
+      renderAll();
+    };
+    document.getElementById('btn-only-land').onclick = () => filterClass('land');
+    document.getElementById('btn-only-air').onclick = () => filterClass('air');
+    document.getElementById('btn-only-sea').onclick = () => filterClass('sea');
+    document.getElementById('btn-unit-list').onclick = () => showUnitListModal();
+    document.getElementById('btn-deploy').onclick = showDeploymentModal;
+    document.getElementById('btn-grant').onclick = showGrantModal;
+    document.getElementById('btn-atom-res').onclick = doAtomicResearch;
+    document.getElementById('btn-bomb').onclick = doStrategicBomb;
+    document.getElementById('btn-abomb').onclick = doAtomicBomb;
+    document.getElementById('btn-bombard').onclick = () => {
+      actionMode = actionMode === 'bombard' ? null : 'bombard';
+      setMsg(actionMode ? 'Click a highlighted adjacent enemy land zone to Shore Bombard!' : 'Cancelled.');
+      renderAll();
+    };
+    document.getElementById('btn-air-strike').onclick = () => {
+      actionMode = actionMode === 'airstrike' ? null : 'airstrike';
+      setMsg(actionMode ? 'Click a highlighted enemy zone to launch Air Strike!' : 'Cancelled.');
+      renderAll();
+    };
+    document.getElementById('btn-kamikaze').onclick = () => {
+      actionMode = actionMode === 'kamikaze' ? null : 'kamikaze';
+      setMsg(actionMode ? 'Click an enemy fleet to launch Kamikaze attack!' : 'Cancelled.');
+      renderAll();
+    };
+    document.getElementById('btn-prod').onclick = () => showProductionModal(curNationId());
+    document.getElementById('btn-scores').onclick = showScoresModal;
+    document.getElementById('btn-end-turn').onclick = endTurn;
+    document.getElementById('modal-close-x').onclick = closeModal;
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { actionMode = null; closeModal(); renderAll(); } });
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    initAudio();
+    state = makeInitialState({ humans: { GER: true } });
+    rebuildTileIndex();
+    buildBoardDOM();
+    runProduction('GER');
+    wireUI();
+    setZoom(0.6);
+    centerOnCapital('GER');
+    renderAll();
+    showSplash();
+  });
+})();
