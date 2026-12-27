@@ -1803,7 +1803,27 @@
     document.getElementById('btn-scores').onclick = showScoresModal;
     document.getElementById('btn-end-turn').onclick = endTurn;
     document.getElementById('modal-close-x').onclick = closeModal;
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { actionMode = null; closeModal(); renderAll(); } });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { actionMode = null; closeModal(); renderAll(); return; }
+      const modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
+      if (modalOpen) {
+        if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') {
+          const okBtn = document.querySelector('#modal-footer .win-btn.primary');
+          if (okBtn) okBtn.click();
+        }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'r') {
+        const b = document.getElementById('btn-act-res');
+        if (b && !b.disabled) b.click();
+      } else if (k === 's') {
+        const b = document.getElementById('btn-swap');
+        if (b && !b.disabled) b.click();
+      }
+    });
   }
 
   window.addEventListener('DOMContentLoaded', () => {
