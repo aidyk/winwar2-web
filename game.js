@@ -2552,9 +2552,23 @@
     const setClassActive = (cls, val) => {
       const t = tileByCode[selectedCode]; if (!t) return;
       const nid = curNationId();
+      let skipped = 0;
       t.units.forEach(u => {
-        if (u.nation === nid && (!cls || UNITS[u.code].cls === cls)) u.active = val;
+        if (u.nation !== nid || (cls && UNITS[u.code].cls !== cls)) return;
+        if (val) {
+          if (u.move >= 1) {
+            u.active = true;
+          } else {
+            u.active = false;
+            skipped += u.count;
+          }
+        } else {
+          u.active = false;
+        }
       });
+      if (val && skipped > 0) {
+        setMsg(`Excluded ${skipped} unit(s) with M:0 (left in Reserve).`);
+      }
       renderAll();
     };
     document.getElementById('btn-act-all').onclick = () => setClassActive(null, true);
