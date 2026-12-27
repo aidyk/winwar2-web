@@ -139,6 +139,7 @@
       }));
       return {
         ...t,
+        origValue: t.origValue > 0 ? t.origValue : t.value,
         units,
         unitsBuilt: 0,
         bombDamage: 0,
@@ -198,11 +199,13 @@
     return false;
   }
 
+  // Use origValue so Atomic Bombing doesn't distort victory scoring (v3.03 rule in TFRMSPLASH.txt)
+  function scoreVal(t) { return t.origValue > 0 ? t.origValue : t.value; }
   function axisScore() {
-    return state.tiles.reduce((s, t) => s + (t.kind === 'land' && sideOf(t.nation) === 'axis' ? t.value : 0), 0);
+    return state.tiles.reduce((s, t) => s + (t.kind === 'land' && sideOf(t.nation) === 'axis' ? scoreVal(t) : 0), 0);
   }
   function alliesScore() {
-    return state.tiles.reduce((s, t) => s + (t.kind === 'land' && sideOf(t.nation) === 'allies' ? t.value : 0), 0);
+    return state.tiles.reduce((s, t) => s + (t.kind === 'land' && sideOf(t.nation) === 'allies' ? scoreVal(t) : 0), 0);
   }
 
   function setMsg(txt) {
@@ -242,7 +245,8 @@
       if (t.kind !== 'land') return;
       let contributes = (t.nation === nid);
       let vichyShare = 1.0;
-      if (state.vichyFrance && t.nation === 'FRA') {
+      const gerHoldsFrance = tileByCode.FRA && tileByCode.FRA.nation === 'GER';
+      if (state.vichyFrance && gerHoldsFrance && t.nation === 'FRA') {
         if (nid === 'GER') { contributes = true; vichyShare = 0.5; }
         else if (nid === 'FRA') { vichyShare = 0.5; }
       }
@@ -411,9 +415,12 @@
     return { ok: true, allAir, hasLand };
   }
 
-  // --- Combat (exact v3.0 rules!) ---
+  // --- Combat (exact v3.07 rules from TFRMBUILD.txt & winwar2.exe!) ---
   function resolveBattle(attNat, attUnits, defTile, opts = {}) {
-    const defUnits = defTile.units.filter(u => u.count > 0 && isHostile(attNat, u.nation));
+    const isDef = (u) => u.count > 0 && (
+      opts.neutralTarget ? (sideOf(u.nation) === 'neutral' && u.nation !== attNat) : isHostile(attNat, u.nation)
+    );
+    const defUnits = defTile.units.filter(isDef);
     if (!defUnits.length) return null;
 
     // Trigger national commitment to 100% if Axis attacks USA or USSR
@@ -444,11 +451,29 @@
     function hitProb(attNatId, attCode, defNatId, defCode, isAttacker) {
       const uA = UNITS[attCode], uD = UNITS[defCode];
       let val = isAttacker ? unitAtk(attNatId, attCode) : unitDef(defNatId, defCode);
-      // Land attacking air: halved!
+      // Land units attacking OR defending against Air units: halved!
       if (isAttacker && uA.cls === 'land' && uD.cls === 'air') val *= 0.5;
-      // Attacking submarines: halved!
-      if (isAttacker && defCode === 'SUB') val *= 0.5;
+      if (!isAttacker && uD.cls === 'land' && uA.cls === 'air') val *= 0.5;
+      // Attacking submarines is halved, EXCEPT when attacked by another Submarine!
+      if (isAttacker && defCode === 'SUB' && attCode !== 'SUB') val *= 0.5;
+      // Kamikaze Fighters have DOUBLE attack strength (EVENTS['7'])
+      if (isAttacker && opts.kamikaze && attCode === 'FTR') val *= 2;
       return Math.max(1, Math.min(95, val));
+    }
+
+    function pickTarget(shooterCode, pool, isKamikaze) {
+      if (!pool.length) return null;
+      // Land units always target enemy Land units before Air units
+      if (UNITS[shooterCode].cls === 'land') {
+        const landPool = pool.filter(u => UNITS[u.code].cls === 'land');
+        if (landPool.length) return landPool[Math.floor(Math.random() * landPool.length)];
+      }
+      // Kamikaze attacks prioritize Carriers and Battleships
+      if (isKamikaze && shooterCode === 'FTR') {
+        const capPool = pool.filter(u => u.code === 'CAR' || u.code === 'BTL');
+        if (capPool.length) return capPool[Math.floor(Math.random() * capPool.length)];
+      }
+      return pool[Math.floor(Math.random() * pool.length)];
     }
 
     // 1. Submarine first strike (no counterattack!)
@@ -456,8 +481,8 @@
     aList.forEach(a => {
       if (a.code !== 'SUB') return;
       const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
-      if (!tgs.length) return;
-      const tgt = tgs[Math.floor(Math.random() * tgs.length)];
+      const tgt = pickTarget('SUB', tgs, false);
+      if (!tgt) return;
       if (Math.random() * 100 < hitProb(a.nation, 'SUB', tgt.nation, tgt.code, true)) {
         tgt.dead = true;
         tgt.subKill = true;
@@ -471,10 +496,9 @@
     aList.forEach(a => {
       if (a.code === 'SUB') return;
       const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
-      if (!tgs.length) return;
-      const tgt = tgs[Math.floor(Math.random() * tgs.length)];
-      const bonus = opts.kamikaze ? 25 : 0;
-      if (Math.random() * 100 < Math.min(95, hitProb(a.nation, a.code, tgt.nation, tgt.code, true) + bonus)) {
+      const tgt = pickTarget(a.code, tgs, opts.kamikaze);
+      if (!tgt) return;
+      if (Math.random() * 100 < hitProb(a.nation, a.code, tgt.nation, tgt.code, true)) {
         tgt.dead = true;
         defLosses[tgt.code] = (defLosses[tgt.code] || 0) + 1;
       }
@@ -488,8 +512,8 @@
     dList.forEach(d => {
       if (d.subKill) return;
       const tgs = aList.filter(a => !a.dead);
-      if (!tgs.length) return;
-      const tgt = tgs[Math.floor(Math.random() * tgs.length)];
+      const tgt = pickTarget(d.code, tgs, false);
+      if (!tgt) return;
       if (Math.random() * 100 < hitProb(tgt.nation, tgt.code, d.nation, d.code, false)) {
         tgt.dead = true;
         attLosses[tgt.code] = (attLosses[tgt.code] || 0) + 1;
@@ -500,7 +524,7 @@
     dList.forEach(d => { if (d.dead) d.ref.count--; });
     cleanupTile(defTile);
 
-    const defLeft = defTile.units.some(u => u.count > 0 && isHostile(attNat, u.nation) && !(opts.amphibious && UNITS[u.code].cls === 'sea'));
+    const defLeft = defTile.units.some(u => isDef(u) && !(opts.amphibious && UNITS[u.code].cls === 'sea'));
     const attLeft = attUnits.some(u => u.count > 0);
     return { attNat, defNat: defUnits[0].nation, attLosses, defLosses, defDestroyed: !defLeft, attDestroyed: !attLeft, notes };
   }
@@ -575,24 +599,32 @@
       const neutralDef = neutralUnitsOf(dst, natId);
       const resolveNeutralAttack = () => {
         playSfx('blast');
-        const mCopy = detachMoving(src, moving);
-        const aPow = mCopy.reduce((a, u) => a + u.count * unitAtk(natId, u.code), 0);
-        const dPow = neutralDef.reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
-        if (aPow >= dPow * 0.7) {
-          const lossRatio = Math.min(0.6, dPow / Math.max(1, aPow * 2));
-          mCopy.forEach(u => u.count = Math.max(1, Math.round(u.count * (1 - lossRatio))));
-          dst.units = dst.units.filter(u => sideOf(u.nation) !== 'neutral');
-          mCopy.forEach(u => { u.move = Math.max(0, u.move - 1); mergeUnit(dst, u); });
-          dst.nation = natId;
-          playSfx('conquer');
+        const movingArr = detachMoving(src, moving);
+        const aaLost = applyAA(natId, movingArr, dst);
+        const res = resolveBattle(natId, movingArr, dst, { neutralTarget: true });
+        if (aaLost) res.notes.unshift(`AA fire shot down ${aaLost} air unit(s)!`);
+        if (res.defDestroyed && !res.attDestroyed) {
+          if (state.options.autoReserve && state.nations[natId].human) {
+            dst.units.forEach(u => { if (u.nation === natId) u.active = false; });
+          }
+          movingArr.filter(u => u.count > 0).forEach(u => {
+            u.move = Math.max(0, u.move - 1);
+            mergeUnit(dst, u);
+          });
+          conquerIfPossible(natId, dst, movingArr);
           selectedCode = dst.code;
-          setMsg(`Captured neutral ${dst.name}!`);
+          res.notes.push(`Captured neutral ${dst.name}!`);
         } else {
-          mCopy.forEach(u => { u.count = Math.floor(u.count * 0.6); u.move = Math.max(0, u.move - 1); mergeUnit(src, u); });
-          setMsg(`Assault on neutral ${dst.name} was repulsed.`);
+          movingArr.filter(u => u.count > 0).forEach(u => {
+            u.move = Math.max(0, u.move - 1);
+            mergeUnit(src, u);
+          });
+          res.notes.push(res.attDestroyed ? 'Attacking force eliminated!' : 'Neutral defenders held the zone.');
         }
         cleanupTile(src); cleanupTile(dst);
+        actionMode = null;
         renderAll();
+        if (state.nations[natId].human) showCombatModal(res, src.name, dst.name);
       };
       if (neutralDef.length > 0) {
         if (state.nations[natId].human) {
@@ -1039,7 +1071,7 @@
   function snapshotScores() {
     const byNation = {};
     TURN_ORDER.forEach(id => {
-      byNation[id] = state.tiles.reduce((s, t) => s + (t.kind === 'land' && t.nation === id ? t.value : 0), 0);
+      byNation[id] = state.tiles.reduce((s, t) => s + (t.kind === 'land' && t.nation === id ? scoreVal(t) : 0), 0);
     });
     return { turn: state.turn, allies: alliesScore(), axis: axisScore(), byNation };
   }
