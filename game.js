@@ -15,6 +15,8 @@
   let state = null;
   let tileByCode = {};
   let zoneEls = {};
+  let zoneCloneEls = {};
+  let wrappingScroll = false;
   let zoom = 0.65;
   let selectedCode = null;
   let actionMode = null; // null | 'bombard' | 'airstrike'
@@ -1305,47 +1307,55 @@
   function buildBoardDOM() {
     const board = document.getElementById('board');
     board.innerHTML = '';
-    // Authentic Delphi TShape clOlive fill rectangles (Central Asia interior & Caspian gap)
-    [
-      { x: 1824, y: 192, w: 409, h: 449 },
-      { x: 1680, y: 608, w: 33,  h: 25  },
-    ].forEach(r => {
-      const sh = document.createElement('div');
-      sh.style.cssText = `position:absolute;left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:#808000;pointer-events:none;`;
-      board.appendChild(sh);
-    });
-    D.images.forEach(im => {
-      const el = document.createElement('img');
-      el.className = 'continent';
-      el.draggable = false;
-      el.src = im.src;
-      el.style.left = im.x + 'px';
-      el.style.top = im.y + 'px';
-      el.style.width = im.w + 'px';
-      el.style.height = im.h + 'px';
-      board.appendChild(el);
-    });
     zoneEls = {};
-    state.tiles.forEach(t => {
-      const el = document.createElement('div');
-      el.className = `zone ${t.kind}` + (t.capital ? ' capital-zone' : '');
-      el.style.left = t.x + 'px';
-      el.style.top = t.y + 'px';
-      el.style.width = t.w + 'px';
-      el.style.height = t.h + 'px';
-      el.dataset.code = t.code;
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (dragState.moved) { dragState.moved = false; return; }
-        onZoneClick(t.code);
+    zoneCloneEls = {};
+    // Build primary world (copy 0) and seamless Pacific wrap copy (copy 1 at +boardWidth)
+    for (let copy = 0; copy < 2; copy++) {
+      const ox = copy * D.boardWidth;
+      const cloneCls = copy === 1 ? ' wrap-clone' : '';
+      // Authentic Delphi TShape clOlive fill rectangles (Central Asia interior & Caspian gap)
+      [
+        { x: 1824, y: 192, w: 409, h: 449 },
+        { x: 1680, y: 608, w: 33,  h: 25  },
+      ].forEach(r => {
+        const sh = document.createElement('div');
+        if (copy === 1) sh.className = 'wrap-clone';
+        sh.style.cssText = `position:absolute;left:${r.x + ox}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:#808000;pointer-events:none;`;
+        board.appendChild(sh);
       });
-      el.addEventListener('dblclick', (e) => {
-        e.stopPropagation();
-        showUnitListModal(t.code);
+      D.images.forEach(im => {
+        const el = document.createElement('img');
+        el.className = 'continent' + cloneCls;
+        el.draggable = false;
+        el.src = im.src;
+        el.style.left = (im.x + ox) + 'px';
+        el.style.top = im.y + 'px';
+        el.style.width = im.w + 'px';
+        el.style.height = im.h + 'px';
+        board.appendChild(el);
       });
-      board.appendChild(el);
-      zoneEls[t.code] = el;
-    });
+      state.tiles.forEach(t => {
+        const el = document.createElement('div');
+        el.className = `zone ${t.kind}` + (t.capital ? ' capital-zone' : '') + cloneCls;
+        el.style.left = (t.x + ox) + 'px';
+        el.style.top = t.y + 'px';
+        el.style.width = t.w + 'px';
+        el.style.height = t.h + 'px';
+        el.dataset.code = t.code;
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (dragState.moved) { dragState.moved = false; return; }
+          onZoneClick(t.code);
+        });
+        el.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          showUnitListModal(t.code);
+        });
+        board.appendChild(el);
+        if (copy === 0) zoneEls[t.code] = el;
+        else zoneCloneEls[t.code] = el;
+      });
+    }
   }
 
   function spriteFor(nationId, code, forceSide = null) {
@@ -1372,15 +1382,22 @@
       if (t.kind !== 'land') return;
       mctx.fillRect(t.x * sx, t.y * sy, Math.max(2, t.w * sx), Math.max(2, t.h * sy));
     });
-    // Draw current viewport box
+    // Draw current viewport box (wraps cleanly across Pacific seam)
     const sc = document.getElementById('map-scroll');
-    const vx = (sc.scrollLeft / zoom) * sx;
+    const worldX = ((sc.scrollLeft / zoom) % D.boardWidth + D.boardWidth) % D.boardWidth;
+    const vx = worldX * sx;
     const vy = (sc.scrollTop / zoom) * sy;
-    const vw = (sc.clientWidth / zoom) * sx;
-    const vh = (sc.clientHeight / zoom) * sy;
+    const vw = Math.min(mc.width, (sc.clientWidth / zoom) * sx);
+    const vh = Math.min(mc.height - vy, (sc.clientHeight / zoom) * sy);
     mctx.strokeStyle = '#ffffff';
     mctx.lineWidth = 1;
-    mctx.strokeRect(vx, vy, Math.min(mc.width - vx, vw), Math.min(mc.height - vy, vh));
+    if (vx + vw <= mc.width) {
+      mctx.strokeRect(vx, vy, vw, vh);
+    } else {
+      const w1 = mc.width - vx;
+      mctx.strokeRect(vx, vy, w1, vh);
+      mctx.strokeRect(0, vy, vw - w1, vh);
+    }
   }
 
   // Compute the largest non-overlapping open-water strip inside a sea zone that encloses land islands
@@ -1415,22 +1432,28 @@
     state.tiles.forEach(t => {
       const el = zoneEls[t.code];
       if (!el) return;
-      el.classList.toggle('selected', selectedCode === t.code);
-      el.classList.remove('adj-move', 'adj-attack', 'adj-bombard');
-
+      const cloneEl = zoneCloneEls[t.code];
+      const targets = cloneEl ? [el, cloneEl] : [el];
+      const isSel = selectedCode === t.code;
+      let adjCls = '';
       if (sel && sel.code !== t.code && sel.adjacent.includes(t.code) && !aiBusy) {
         if (actionMode === 'bombard' && t.kind === 'land' && enemyUnitsOf(t, nid).some(u => UNITS[u.code].cls === 'land')) {
-          el.classList.add('adj-bombard');
+          adjCls = 'adj-bombard';
         } else if (selActive.length > 0 && canMove(sel, t, selActive, nid).ok) {
           if (enemyUnitsOf(t, nid).length > 0) {
-            el.classList.add('adj-attack');
+            adjCls = 'adj-attack';
           } else if (t.kind === 'land' && sideOf(t.nation) === 'neutral') {
-            if (canAttackNeutral(nid)) el.classList.add('adj-attack');
+            if (canAttackNeutral(nid)) adjCls = 'adj-attack';
           } else {
-            el.classList.add('adj-move');
+            adjCls = 'adj-move';
           }
         }
       }
+      targets.forEach(z => {
+        z.classList.toggle('selected', isSel);
+        z.classList.remove('adj-move', 'adj-attack', 'adj-bombard');
+        if (adjCls) z.classList.add(adjCls);
+      });
 
       // Row 3: Current player's ACTIVE units (green sprites + white count box BELOW icon!)
       const orderIdx = c => UNIT_ORDER.indexOf(c);
@@ -1509,7 +1532,7 @@
       if (selPortCode === t.code) {
         html += `<img class="z-anchor" src="assets/imAnchor.png" alt="Port" />`;
       }
-      el.innerHTML = html;
+      targets.forEach(z => { z.innerHTML = html; });
     });
 
     document.getElementById('map-scroll').classList.toggle('moving-mode', !!actionMode || selActive.length > 0);
@@ -1593,18 +1616,45 @@
 
   function renderAll() { renderBoard(); renderBar(); }
 
+  function isWrapActive() {
+    const sc = document.getElementById('map-scroll');
+    return !!sc && (D.boardWidth * zoom > sc.clientWidth + 4);
+  }
+
+  function wrapScrollIfNeeded() {
+    if (wrappingScroll || !isWrapActive()) return;
+    const sc = document.getElementById('map-scroll');
+    const wPx = D.boardWidth * zoom;
+    if (sc.scrollLeft <= 2) {
+      wrappingScroll = true;
+      sc.scrollLeft += wPx;
+      if (dragState.active) dragState.sl += wPx;
+      wrappingScroll = false;
+    } else if (sc.scrollLeft + sc.clientWidth >= 2 * wPx - 2) {
+      wrappingScroll = true;
+      sc.scrollLeft -= wPx;
+      if (dragState.active) dragState.sl -= wPx;
+      wrappingScroll = false;
+    }
+  }
+
   function setZoom(z) {
     zoom = Math.max(0.3, Math.min(1.5, z));
+    const wrapOn = isWrapActive();
+    const board = document.getElementById('board');
+    if (board) board.classList.toggle('wrap-active', wrapOn);
     const bs = document.getElementById('board-scale');
     bs.style.transform = `scale(${zoom})`;
-    bs.style.width = Math.round(D.boardWidth * zoom) + 'px';
+    bs.style.width = Math.round(D.boardWidth * (wrapOn ? 2 : 1) * zoom) + 'px';
     bs.style.height = Math.round(D.boardHeight * zoom) + 'px';
   }
 
   function centerOnTile(t) {
     const sc = document.getElementById('map-scroll');
-    const cx = (t.x + t.w / 2) * zoom;
+    let cx = (t.x + t.w / 2) * zoom;
     const cy = (t.y + t.h / 2) * zoom;
+    const wPx = D.boardWidth * zoom;
+    if (isWrapActive() && cx - sc.clientWidth / 2 < 0) cx += wPx;
     sc.scrollLeft = Math.max(0, cx - sc.clientWidth / 2);
     sc.scrollTop = Math.max(0, cy - sc.clientHeight / 2);
   }
@@ -2478,15 +2528,15 @@
       renderMinimap();
     };
     const syncWrapArrows = () => {
-      const scEl = document.getElementById('map-scroll');
       const bl = document.getElementById('btn-wrap-left');
       const br = document.getElementById('btn-wrap-right');
       if (!bl || !br) return;
-      const canScroll = scEl.scrollWidth > scEl.clientWidth + 4;
-      bl.classList.toggle('visible', canScroll && scEl.scrollLeft <= 10);
-      br.classList.toggle('visible', canScroll && scEl.scrollLeft + scEl.clientWidth >= scEl.scrollWidth - 10);
+      // Seamless wrap connects left & right edges directly; hide jump arrows while active
+      bl.classList.remove('visible');
+      br.classList.remove('visible');
     };
-    document.getElementById('map-scroll').addEventListener('scroll', () => { renderMinimap(); syncWrapArrows(); });
+    document.getElementById('map-scroll').addEventListener('scroll', () => { wrapScrollIfNeeded(); renderMinimap(); syncWrapArrows(); });
+    window.addEventListener('resize', () => { setZoom(zoom); renderMinimap(); syncWrapArrows(); });
     document.getElementById('btn-wrap-left').onclick = () => {
       const scEl = document.getElementById('map-scroll');
       scEl.scrollLeft = Math.max(0, scEl.scrollWidth - scEl.clientWidth);

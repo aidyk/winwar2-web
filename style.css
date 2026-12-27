@@ -225,6 +225,9 @@ html, body {
   background: #000080;
   overflow: hidden;
 }
+#board.wrap-active { width: 5300px; }
+#board .wrap-clone { display: none; }
+#board.wrap-active .wrap-clone { display: block; }
 #board img.continent {
   position: absolute;
   pointer-events: none;
