@@ -61,58 +61,71 @@
       </div>
     </header>
 
-    <!-- Authentic WinWar II 3.0 Top Toolbar (matches ww7.jpg!) -->
+    <!-- Authentic WinWar II 3.0 Icon Toolbar (original TSpeedButton glyphs from TFRMMAIN.dfm!) -->
     <nav id="toolbar">
       <div class="tb-group">
         <div class="tb-row">
-          <button class="win-btn tb-btn" id="btn-act-res" title="Manage Actives & Reserves (R)">Act/Res</button>
-          <button class="win-btn tb-btn" id="btn-swap" title="Swap Active ↔ Reserve (S)">A↔R</button>
-          <button class="win-btn tb-btn" id="btn-only-land" title="Activate Land Only">Land</button>
-          <button class="win-btn tb-btn" id="btn-only-air" title="Activate Air Only">Air</button>
-          <button class="win-btn tb-btn" id="btn-only-sea" title="Activate Sea Only">Sea</button>
+          <button class="win-btn tb-btn" id="btn-act-res" title="Assign Active/Reserves (R)"><img src="assets/tb_manage.png" alt="Act/Res" /></button>
+          <button class="win-btn tb-btn" id="btn-act-all" title="Activate All Units"><img src="assets/tb_act_all.png" alt="Act All" /></button>
+          <button class="win-btn tb-btn" id="btn-only-land" title="Activate Land Units"><img src="assets/tb_act_land.png" alt="Act Land" /></button>
+          <button class="win-btn tb-btn" id="btn-only-air" title="Activate Air Units"><img src="assets/tb_act_air.png" alt="Act Air" /></button>
+          <button class="win-btn tb-btn" id="btn-only-sea" title="Activate Sea Units"><img src="assets/tb_act_sea.png" alt="Act Sea" /></button>
         </div>
         <div class="tb-row">
-          <button class="win-btn tb-btn" id="btn-air-strike" title="Air Strike Mode">Air Strike</button>
-          <button class="win-btn tb-btn" id="btn-bomb" title="Strategic Bombing">Strat. Bomb</button>
-          <button class="win-btn tb-btn" id="btn-bombard" title="Shore Bombardment">Bombard</button>
-          <button class="win-btn tb-btn" id="btn-kamikaze" title="Kamikaze Attack (Japan Turn 4+)">Kamikaze</button>
-        </div>
-      </div>
-
-      <div class="tb-group">
-        <div class="tb-row">
-          <button class="win-btn tb-btn" id="btn-build-units" title="Build Forces">Build...</button>
-          <button class="win-btn tb-btn" id="btn-build-fac" title="Build Factory (8 RP)"><img src="assets/imFactory.png" />Fac (8)</button>
-          <button class="win-btn tb-btn" id="btn-build-aa" title="Build AA Gun (4 RP)"><img src="assets/imAAGun.png" />AA (4)</button>
-          <button class="win-btn tb-btn" id="btn-build-strip" title="Build Air Strip (4 RP)"><img src="assets/imAirStrips.png" />Strip (4)</button>
-        </div>
-        <div class="tb-row">
-          <button class="win-btn tb-btn" id="btn-grant" title="Grant Resources to Ally">Grant RP</button>
-          <button class="win-btn tb-btn" id="btn-atom-res" title="Atomic Research (2 RP)">Atom Res (2)</button>
-          <button class="win-btn tb-btn" id="btn-abomb" title="Drop Atomic Bomb">A-Bomb</button>
+          <button class="win-btn tb-btn" id="btn-swap" title="Swap Active ↔ Reserve (S)"><img src="assets/tb_swap.png" alt="Swap" /></button>
+          <button class="win-btn tb-btn" id="btn-res-all" title="Reserve All Units"><img src="assets/tb_res_all.png" alt="Res All" /></button>
+          <button class="win-btn tb-btn" id="btn-res-land" title="Reserve Land Units"><img src="assets/tb_res_land.png" alt="Res Land" /></button>
+          <button class="win-btn tb-btn" id="btn-res-air" title="Reserve Air Units"><img src="assets/tb_res_air.png" alt="Res Air" /></button>
+          <button class="win-btn tb-btn" id="btn-res-sea" title="Reserve Sea Units"><img src="assets/tb_res_sea.png" alt="Res Sea" /></button>
         </div>
       </div>
 
       <div class="tb-group">
         <div class="tb-row">
-          <button class="win-btn tb-btn" id="btn-unit-list" title="Unit List">Units</button>
-          <button class="win-btn tb-btn" id="btn-deploy" title="Deployment / Unbased Aircraft">Deploy</button>
+          <button class="win-btn tb-btn" id="btn-air-strike" title="Air Strike Mode"><img src="assets/tb_airstrike.png" alt="Air Strike" /></button>
+          <button class="win-btn tb-btn" id="btn-kamikaze" title="Kamikaze Attack (Japan Turn 4+)"><img src="assets/tb_kamikaze.png" alt="Kamikaze" /></button>
         </div>
         <div class="tb-row">
-          <button class="win-btn tb-btn" id="btn-prod" title="Production Summary">Prod</button>
-          <button class="win-btn tb-btn" id="btn-scores" title="Scores & Victory">Scores</button>
+          <button class="win-btn tb-btn" id="btn-bomb" title="Strategic Bombing"><img src="assets/tb_bomb.png" alt="Bomb" /></button>
+          <button class="win-btn tb-btn" id="btn-bombard" title="Shore Bombardment (Battleship)"><img src="assets/tb_aa.png" alt="Bombard" style="transform:scaleX(-1);" /></button>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-build-units" title="Build Forces"><img src="assets/tb_build.png" alt="Build" /></button>
+          <button class="win-btn tb-btn" id="btn-build-aa" title="Build AA Gun (4 RP)"><img src="assets/tb_aa.png" alt="AA" /></button>
+          <button class="win-btn tb-btn" id="btn-atom-res" title="Atomic Research (2 RP)"><img src="assets/tb_research.png" alt="Atom Res" /></button>
+        </div>
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-build-fac" title="Build Factory (8 RP)"><img src="assets/tb_factory.png" alt="Fac" /></button>
+          <button class="win-btn tb-btn" id="btn-build-strip" title="Build Air Strip (4 RP)"><img src="assets/tb_airfield.png" alt="Strip" /></button>
+          <button class="win-btn tb-btn" id="btn-grant" title="Grant Resources to Ally"><img src="assets/tb_grant.png" alt="Grant" /></button>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-abomb" title="Drop Atomic Bomb"><img src="assets/tb_abomb.png" alt="A-Bomb" /></button>
+          <button class="win-btn tb-btn" id="btn-unit-list" title="Unit List"><img src="assets/tb_units.png" alt="Units" /></button>
+          <button class="win-btn tb-btn" id="btn-scores" title="Scores & Victory"><img src="assets/tb_scores.png" alt="Scores" /></button>
+        </div>
+        <div class="tb-row">
+          <button class="win-btn tb-btn" id="btn-prod" title="Production Summary"><img src="assets/tb_prod.png" alt="Prod" /></button>
+          <button class="win-btn tb-btn" id="btn-deploy" title="Deployment / Unbased Aircraft"><img src="assets/tb_deploy.png" alt="Deploy" /></button>
+          <button class="win-btn tb-btn" id="btn-system" title="Title Screen / Game Menu"><img src="assets/tb_system.png" alt="System" /></button>
         </div>
       </div>
 
       <div class="tb-group">
         <div id="minimap-wrap" title="Click to jump camera">
-          <canvas id="minimap-canvas" width="96" height="46"></canvas>
+          <canvas id="minimap-canvas" width="108" height="52"></canvas>
         </div>
       </div>
 
-      <div class="tb-group" style="flex-direction:row;align-items:center;gap:4px;margin-left:auto;">
+      <div class="tb-group" style="flex-direction:row;align-items:center;gap:3px;margin-left:auto;">
         <button class="win-btn tb-btn big" id="btn-help" title="Help & Unit Stats">?</button>
-        <button class="win-btn tb-btn big primary" id="btn-end-turn">Fin</button>
+        <button class="win-btn tb-btn big primary" id="btn-end-turn" title="End Turn"><img src="assets/tb_fin.png" alt="Fin" /></button>
       </div>
     </nav>
 

@@ -1115,11 +1115,17 @@
     document.getElementById('btn-build-fac').disabled = !canOwn || n.resources < 8;
     document.getElementById('btn-build-aa').disabled = !canOwn || n.resources < 4;
     document.getElementById('btn-build-strip').disabled = !canOwn || n.resources < 4;
-    document.getElementById('btn-act-res').disabled = !(sel && (act.length || res.length)) || aiBusy;
-    document.getElementById('btn-swap').disabled = !(sel && (act.length || res.length)) || aiBusy;
-    document.getElementById('btn-only-land').disabled = !(sel && (act.length || res.length)) || aiBusy;
-    document.getElementById('btn-only-air').disabled = !(sel && (act.length || res.length)) || aiBusy;
-    document.getElementById('btn-only-sea').disabled = !(sel && (act.length || res.length)) || aiBusy;
+    const hasAny = !(sel && (act.length || res.length)) || aiBusy;
+    document.getElementById('btn-act-res').disabled = hasAny;
+    document.getElementById('btn-swap').disabled = hasAny;
+    document.getElementById('btn-act-all').disabled = hasAny;
+    document.getElementById('btn-res-all').disabled = hasAny;
+    document.getElementById('btn-only-land').disabled = hasAny;
+    document.getElementById('btn-only-air').disabled = hasAny;
+    document.getElementById('btn-only-sea').disabled = hasAny;
+    document.getElementById('btn-res-land').disabled = hasAny;
+    document.getElementById('btn-res-air').disabled = hasAny;
+    document.getElementById('btn-res-sea').disabled = hasAny;
     document.getElementById('btn-bomb').disabled = !(sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
     document.getElementById('btn-bombard').disabled = !(sel && sel.kind === 'sea' && sel.units.some(u => u.nation === n.id && u.code === 'BTL' && !u.bombed));
     document.getElementById('btn-bombard').classList.toggle('active-mode', actionMode === 'bombard');
@@ -1127,7 +1133,7 @@
     document.getElementById('btn-air-strike').classList.toggle('active-mode', actionMode === 'airstrike');
     document.getElementById('btn-abomb').disabled = !(n.hasAtomBomb && sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
     document.getElementById('btn-atom-res').disabled = n.hasAtomBomb || n.resources < 2 || aiBusy;
-    document.getElementById('btn-atom-res').textContent = n.hasAtomBomb ? 'A-Bomb READY' : 'Atom Res (2)';
+    document.getElementById('btn-atom-res').title = n.hasAtomBomb ? 'Atomic Bomb READY!' : `Atomic Research (2 RP · ${Math.round(n.atomicProgress)}%)`;
     document.getElementById('btn-kamikaze').disabled = !(n.id === 'JAP' && state.turn >= 4 && sel && act.some(u => u.code === 'FTR'));
     document.getElementById('btn-kamikaze').classList.toggle('active-mode', actionMode === 'kamikaze');
     document.getElementById('btn-end-turn').disabled = aiBusy || !!state.winner;
@@ -1789,15 +1795,23 @@
       t.units.forEach(u => { if (u.nation === nid) u.active = !u.active; });
       renderAll();
     };
-    const filterClass = (cls) => {
+    const setClassActive = (cls, val) => {
       const t = tileByCode[selectedCode]; if (!t) return;
       const nid = curNationId();
-      t.units.forEach(u => { if (u.nation === nid) u.active = (UNITS[u.code].cls === cls); });
+      t.units.forEach(u => {
+        if (u.nation === nid && (!cls || UNITS[u.code].cls === cls)) u.active = val;
+      });
       renderAll();
     };
-    document.getElementById('btn-only-land').onclick = () => filterClass('land');
-    document.getElementById('btn-only-air').onclick = () => filterClass('air');
-    document.getElementById('btn-only-sea').onclick = () => filterClass('sea');
+    document.getElementById('btn-act-all').onclick = () => setClassActive(null, true);
+    document.getElementById('btn-res-all').onclick = () => setClassActive(null, false);
+    document.getElementById('btn-only-land').onclick = () => setClassActive('land', true);
+    document.getElementById('btn-only-air').onclick = () => setClassActive('air', true);
+    document.getElementById('btn-only-sea').onclick = () => setClassActive('sea', true);
+    document.getElementById('btn-res-land').onclick = () => setClassActive('land', false);
+    document.getElementById('btn-res-air').onclick = () => setClassActive('air', false);
+    document.getElementById('btn-res-sea').onclick = () => setClassActive('sea', false);
+    document.getElementById('btn-system').onclick = showSplash;
     document.getElementById('btn-unit-list').onclick = () => showUnitListModal();
     document.getElementById('btn-deploy').onclick = showDeploymentModal;
     document.getElementById('btn-grant').onclick = showGrantModal;

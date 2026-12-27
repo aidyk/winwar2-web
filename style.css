@@ -104,12 +104,12 @@ html, body {
 .menu-option:hover:not(:disabled) { background: var(--navy); color: #fff; }
 .menu-sep { height: 1px; background: var(--shadow); border-bottom: 1px solid var(--light); margin: 3px 2px; }
 
-/* Authentic Top Toolbar (like original ww7.jpg!) */
+/* Authentic WinWar II 3.0 Top Icon Toolbar (matches ww7.jpg!) */
 #toolbar {
   display: flex;
   align-items: stretch;
-  gap: 4px;
-  padding: 3px 4px;
+  gap: 3px;
+  padding: 2px 4px;
   background: var(--face);
   border-top: 1px solid var(--light);
   border-bottom: 2px solid var(--shadow);
@@ -121,28 +121,53 @@ html, body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 2px;
-  padding: 2px 4px;
+  gap: 1px;
+  padding: 1px 4px;
   border-right: 1px solid var(--shadow);
   box-shadow: 1px 0 0 var(--light);
   flex-shrink: 0;
 }
 .tb-group:last-child { border-right: 0; box-shadow: none; }
-.tb-row { display: flex; align-items: center; gap: 2px; }
+.tb-row { display: flex; align-items: center; gap: 1px; }
 .tb-btn {
-  padding: 2px 6px;
-  font-size: 10px;
-  height: 22px;
+  padding: 1px;
+  width: 30px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  font-size: 10px;
 }
-.tb-btn img { width: 14px; height: 12px; image-rendering: pixelated; }
-.tb-btn.big { height: 46px; padding: 0 10px; font-size: 12px; }
+.tb-btn img {
+  width: 24px;
+  height: 22px;
+  image-rendering: pixelated;
+  display: block;
+}
+.tb-btn:disabled img {
+  opacity: 0.32;
+  filter: grayscale(1);
+}
+.tb-btn.text-pill {
+  width: auto;
+  padding: 0 5px;
+  font-size: 9px;
+}
+.tb-btn.big {
+  width: 38px;
+  height: 52px;
+  font-size: 16px;
+  font-family: "Times New Roman", serif;
+  color: var(--navy);
+}
+.tb-btn.big img {
+  width: 30px;
+  height: 30px;
+}
 
 /* Mini World Map inside toolbar */
 #minimap-wrap {
-  width: 96px; height: 46px;
+  width: 108px; height: 52px;
   background: #000080;
   border-top: 1px solid var(--shadow); border-left: 1px solid var(--shadow);
   border-right: 1px solid var(--light); border-bottom: 1px solid var(--light);
