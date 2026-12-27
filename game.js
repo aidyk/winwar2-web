@@ -467,6 +467,11 @@
 
     // Check Vichy France trigger!
     if (dstTile.code === 'FRA' && natId === 'GER' && !state.vichyFrance && prevOwner === 'FRA') {
+      if (!state.seenEvents) state.seenEvents = {};
+      if (!state.seenEvents['1']) {
+        state.seenEvents['1'] = true;
+        state.pendingEvent = { id: '1', prefix: '' };
+      }
       if (state.nations.GER.human) {
         openModal('Establish Vichy France?', `<div class="note-box">France has fallen! Establish a <strong>Vichy Government</strong>?<br /><br />• Grants Germany <strong>50%</strong> of remaining French territories' income.<br />• Applies a <strong>−250 point</strong> penalty to Axis final score if Axis wins.</div>`, [
           { label: 'No', onClick: closeModal },
@@ -763,6 +768,88 @@
     }
   }
 
+  const EVENTS = window.WW3_EVENTS || {};
+  const SEASONS = ['Spring', 'Summer', 'Fall', 'Winter'];
+  function turnLabel(turn) {
+    const s = SEASONS[(Math.max(1, turn) - 1) % 4];
+    const y = 1939 + Math.floor((Math.max(1, turn) - 1) / 4);
+    return `Turn ${turn}, ${s} ${y}`;
+  }
+
+  function maybeQueueTurnEvent() {
+    if (!state.seenEvents) state.seenEvents = {};
+    if (!state.pendingEvent) state.pendingEvent = null;
+    if (state.turn === 1 && !state.seenEvents['8']) {
+      state.seenEvents['8'] = true;
+      state.pendingEvent = { id: '8', prefix: '' };
+      return;
+    }
+    if (state.turn === 2 && !state.seenEvents['2'] && tileByCode.GREE) {
+      state.seenEvents['2'] = true;
+      tileByCode.GREE.nation = 'USA';
+      state.pendingEvent = { id: '2', prefix: '' };
+      return;
+    }
+    if (state.turn === 3 && !state.seenEvents['3'] && tileByCode.ICE) {
+      state.seenEvents['3'] = true;
+      tileByCode.ICE.nation = 'UK';
+      state.pendingEvent = { id: '3', prefix: '' };
+      return;
+    }
+    if (state.turn === 4 && !state.seenEvents['7']) {
+      state.seenEvents['7'] = true;
+      state.pendingEvent = { id: '7', prefix: '' };
+      return;
+    }
+    // Pool of historical flavor/bonus events once per game
+    const pool = ['J', 'L', 'M', 'O', 'D', 'E', 'F', 'G', 'K', 'N', 'P', 'Q'].filter(k => !state.seenEvents[k]);
+    if (pool.length && Math.random() < 0.6) {
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      state.seenEvents[pick] = true;
+      // Apply simple authentic bonuses
+      if (pick === 'J') state.nations.IT.resources += 25;
+      else if (pick === 'L') state.nations.GER.resources += 30;
+      else if (pick === 'M') state.nations.FRA.resources += 30;
+      else if (pick === 'O') state.nations.RUS.resources += 40;
+      else if (pick === 'D') { UNITS.FTR.move = 5; }
+      else if (pick === 'E') { UNITS.BOM.move = 7; }
+      state.pendingEvent = { id: pick, prefix: '' };
+    }
+  }
+
+  function showNewTurnEventModal(evObj, afterClose = null) {
+    const id = evObj?.id || state.lastEvent?.id || '8';
+    const ev = EVENTS[id];
+    if (!ev) { if (afterClose) afterClose(); return; }
+    state.lastEvent = { id, prefix: evObj?.prefix || '', turn: state.turn };
+    playSfx('drum');
+    let showDetail = false;
+    const el = document.createElement('div');
+    el.className = 'nt-wrap';
+    const redraw = () => {
+      const headline = (evObj?.prefix || '') + ev.text;
+      el.innerHTML = `
+        <div class="nt-banner">${turnLabel(state.turn)}</div>
+        <div class="nt-frame" id="nt-frame" title="Click to toggle historical details">
+          ${showDetail && ev.detail
+            ? `<div class="nt-detail-box">${ev.detail.replace(/\n/g, '<br /><br />')}</div>`
+            : `<img src="assets/newturn_default.png" alt="Historical Image Placeholder" />
+               <div style="font-size:10px;color:#b8d8ff;margin-top:6px;">Missing optional pack <code>WWIIIMAG.ZIP</code> (<code>${ev.bmp || 'event'}</code>) · Click here for historical notes</div>`
+          }
+        </div>
+        <div class="nt-memo">${headline}</div>
+        <div class="nt-foot">
+          <span>${showDetail ? 'Click box above to return to frame' : 'Click box above to read full historical background'}</span>
+          <button class="win-btn primary" id="nt-close" style="min-width:110px;">Close</button>
+        </div>
+      `;
+      el.querySelector('#nt-frame').onclick = () => { showDetail = !showDetail; redraw(); };
+      el.querySelector('#nt-close').onclick = () => { closeModal(); if (afterClose) afterClose(); };
+    };
+    redraw();
+    openModal('New Turn Events', el, [], { flush: true });
+  }
+
   function advanceTurn() {
     state.turnIdx = (state.turnIdx + 1) % TURN_ORDER.length;
     if (state.turnIdx === 0) {
@@ -770,6 +857,7 @@
       checkVictory();
       if (state.winner) { renderAll(); return; }
       state.turn++;
+      maybeQueueTurnEvent();
     }
     const nid = curNationId();
     runProduction(nid);
@@ -781,7 +869,13 @@
       hideToast();
       if (state.options.autoScroll) centerOnCapital(nid);
       renderAll();
-      showProductionModal(nid);
+      if (state.pendingEvent) {
+        const ev = state.pendingEvent;
+        state.pendingEvent = null;
+        showNewTurnEventModal(ev, () => showProductionModal(nid));
+      } else {
+        showProductionModal(nid);
+      }
     } else {
       aiBusy = true;
       renderAll();
@@ -1280,10 +1374,17 @@
     rebuildTileIndex();
     buildBoardDOM();
     runProduction(curNationId());
+    maybeQueueTurnEvent();
     if (curNation().human) {
       centerOnCapital(curNationId());
       renderAll();
-      showProductionModal(curNationId());
+      if (state.pendingEvent) {
+        const ev = state.pendingEvent;
+        state.pendingEvent = null;
+        showNewTurnEventModal(ev, () => showProductionModal(curNationId()));
+      } else {
+        showProductionModal(curNationId());
+      }
     } else {
       aiBusy = true;
       renderAll();
@@ -1688,6 +1789,7 @@
         else if (a === 'export-save') exportSave();
         else if (a === 'import-save') document.getElementById('import-file-input').click();
         else if (a === 'show-splash') showSplash();
+        else if (a === 'view-event') showNewTurnEventModal(state.lastEvent || { id: '8' });
         else if (a === 'view-production') showProductionModal(curNationId());
         else if (a === 'view-scores') showScoresModal();
         else if (a === 'view-deployment') showDeploymentModal();
@@ -1853,7 +1955,7 @@
       const modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
       if (modalOpen) {
         if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') {
-          const okBtn = document.querySelector('#modal-footer .win-btn.primary');
+          const okBtn = document.querySelector('#modal-footer .win-btn.primary') || document.querySelector('#modal-body .win-btn.primary');
           if (okBtn) okBtn.click();
         }
         return;
