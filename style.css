@@ -230,7 +230,8 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: calc(100% - 20px);
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .z-name-tab.allies { background: #1e3aa8; color: #ffffff; }
 .z-name-tab.axis { background: #cc1414; color: #ffffff; }
@@ -312,15 +313,26 @@ html, body {
 /* Bottom corner M:X badge + Port anchor */
 .z-mv {
   position: absolute;
-  left: 2px;
-  bottom: 2px;
+  right: 2px;
+  top: 1px;
   background: #000000;
   color: #88ff88;
   font-size: 9px;
   font-weight: bold;
   padding: 0 3px;
   line-height: 12px;
+  z-index: 10;
   pointer-events: none;
+}
+.z-mv-inline {
+  background: #000000;
+  color: #88ff88;
+  font-size: 9px;
+  font-weight: bold;
+  padding: 0 3px;
+  line-height: 14px;
+  flex-shrink: 0;
+  border: 1px solid #004400;
 }
 .z-anchor {
   position: absolute;

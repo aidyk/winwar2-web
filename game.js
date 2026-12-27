@@ -999,10 +999,23 @@
         }
       }
 
+      // Row 3: Current player's ACTIVE units (green sprites + white count box BELOW icon!)
+      const orderIdx = c => UNIT_ORDER.indexOf(c);
+      const aggSelf = {};
+      let minMv = null;
+      t.units.forEach(u => {
+        if (u.count <= 0 || u.nation !== nid || !u.active) return;
+        if (!aggSelf[u.code]) aggSelf[u.code] = { code: u.code, count: 0 };
+        aggSelf[u.code].count += u.count;
+        if (minMv === null || u.move < minMv) minMv = u.move;
+      });
+      const selfList = Object.values(aggSelf).sort((a, b) => orderIdx(a.code) - orderIdx(b.code));
+
       let html = '';
       if (t.kind === 'land') {
         const sd = sideOf(t.nation);
-        html += `<div class="z-top"><span class="z-name-tab ${sd}">${t.capital ? '★ ' : ''}${t.name}</span><span class="z-val-box">${t.value}</span></div>`;
+        const mvInline = (selfList.length && minMv !== null) ? `<span class="z-mv-inline">M:${minMv}</span>` : '';
+        html += `<div class="z-top"><span class="z-name-tab ${sd}">${t.capital ? '★ ' : ''}${t.name}</span><span style="display:flex;gap:1px;flex-shrink:0;">${mvInline}<span class="z-val-box">${t.value}</span></span></div>`;
       } else {
         html += `<div class="z-sea-tag">${t.code}</div>`;
       }
@@ -1033,7 +1046,6 @@
         if (!aggAll[k]) aggAll[k] = { side: sd, code: u.code, count: 0 };
         aggAll[k].count += u.count;
       });
-      const orderIdx = c => UNIT_ORDER.indexOf(c);
       const allList = Object.values(aggAll).sort((a, b) => orderIdx(a.code) - orderIdx(b.code));
       if (allList.length) {
         const row2 = allList.map(g =>
@@ -1042,16 +1054,6 @@
         body += `<div class="z-row">${row2}</div>`;
       }
 
-      // Row 3: Current player's ACTIVE units (green sprites + white count box BELOW icon!)
-      const aggSelf = {};
-      let minMv = null;
-      t.units.forEach(u => {
-        if (u.count <= 0 || u.nation !== nid || !u.active) return;
-        if (!aggSelf[u.code]) aggSelf[u.code] = { code: u.code, count: 0 };
-        aggSelf[u.code].count += u.count;
-        if (minMv === null || u.move < minMv) minMv = u.move;
-      });
-      const selfList = Object.values(aggSelf).sort((a, b) => orderIdx(a.code) - orderIdx(b.code));
       if (selfList.length) {
         const row3 = selfList.map(g =>
           `<div class="icon-stack" title="Active ${UNITS[g.code].name}: ${g.count}"><img class="ic-unit" src="${spriteFor(null, g.code, 'self')}" /><span class="cnt-box self">${g.count}</span></div>`
@@ -1067,7 +1069,7 @@
           html += `<div class="z-body">${body}</div>`;
         }
       }
-      if (selfList.length && minMv !== null) {
+      if (t.kind === 'sea' && selfList.length && minMv !== null) {
         html += `<div class="z-mv">M:${minMv}</div>`;
       }
       if (selPortCode === t.code) {
