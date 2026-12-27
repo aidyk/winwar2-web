@@ -340,6 +340,28 @@
     tile.units = tile.units.filter(u => u.count > 0);
   }
 
+  function sinkExcessEmbarked(tile) {
+    if (!tile || tile.kind !== 'sea') return 0;
+    let sunk = 0;
+    TURN_ORDER.forEach(nid => {
+      let excess = landWeight(tile, nid) - transportCapacity(tile, nid);
+      if (excess <= 0) return;
+      const pool = tile.units
+        .filter(u => u.nation === nid && (u.code === 'INF' || u.code === 'ARM') && u.count > 0)
+        .sort((a, b) => (a.code === 'ARM' ? -1 : 1) - (b.code === 'ARM' ? -1 : 1));
+      for (const u of pool) {
+        if (excess <= 0) break;
+        const wt = u.code === 'ARM' ? 2 : 1;
+        const kill = Math.min(u.count, Math.ceil(excess / wt));
+        u.count -= kill;
+        excess -= kill * wt;
+        sunk += kill;
+      }
+    });
+    cleanupTile(tile);
+    return sunk;
+  }
+
   function transportCapacity(tile, nationId) {
     const trns = tile.units.reduce((a, u) => a + (u.nation === nationId && u.code === 'TRN' ? u.count : 0), 0);
     return trns * 2; // 2 INF or 1 ARM
@@ -664,6 +686,11 @@
         res.notes.push(res.attDestroyed ? 'Attacking force eliminated!' : 'Defenders held the zone.');
       }
       cleanupTile(src); cleanupTile(dst);
+      const sunkDst = sinkExcessEmbarked(dst);
+      const sunkSrc = sinkExcessEmbarked(src);
+      if (sunkDst + sunkSrc > 0) {
+        res.notes.push(`${sunkDst + sunkSrc} embarked land unit(s) lost with sunk Transport(s)!`);
+      }
       actionMode = null;
       renderAll();
       if (state.nations[natId].human) showCombatModal(res, src.name, dst.name);
@@ -804,16 +831,35 @@
     });
   }
 
+  // Verified in winwar2.exe 0x3be20..0x3bec9 & TFRMBUILD.txt:
+  // - 1 Air Strip holds 1 air unit (FTR or BOM), shared across the same alliance (or own nation in FFA).
+  // - 1 Carrier holds up to 4 FTRs of the same nation only (never BOM).
   function findUnbasedAir(natId) {
     const bad = [];
     state.tiles.forEach(t => {
       const ftrs = t.units.filter(u => u.nation === natId && u.code === 'FTR').reduce((a, u) => a + u.count, 0);
       const bmbs = t.units.filter(u => u.nation === natId && u.code === 'BOM').reduce((a, u) => a + u.count, 0);
       if (ftrs + bmbs === 0) return;
-      if (t.kind === 'land' && !isHostile(natId, t.nation) && t.nation === natId && t.airStrips > 0) return;
+
+      const friendlyTile = t.kind === 'land' && sideOf(t.nation) !== 'neutral' &&
+        (state.freeForAll ? t.nation === natId : sideOf(t.nation) === sideOf(natId));
+      let stripCap = 0;
+      if (friendlyTile && t.airStrips > 0) {
+        const alliesAir = t.units.reduce((a, u) => {
+          if (u.count <= 0 || u.nation === natId || UNITS[u.code].cls !== 'air') return a;
+          const sameSide = state.freeForAll ? false : sideOf(u.nation) === sideOf(natId);
+          return sameSide ? a + u.count : a;
+        }, 0);
+        stripCap = Math.max(0, t.airStrips - alliesAir);
+      }
       const carCap = t.units.filter(u => u.nation === natId && u.code === 'CAR').reduce((a, u) => a + u.count * 4, 0);
-      if (bmbs > 0 || ftrs > carCap) {
-        bad.push({ tile: t, ftrs: Math.max(0, ftrs - carCap), bmbs });
+
+      // Bombers can only use Air Strips; Fighters can use remaining Air Strips or own Carriers
+      const unbasedBmbs = Math.max(0, bmbs - stripCap);
+      const remStrips = Math.max(0, stripCap - bmbs);
+      const unbasedFtrs = Math.max(0, ftrs - remStrips - carCap);
+      if (unbasedBmbs > 0 || unbasedFtrs > 0) {
+        bad.push({ tile: t, ftrs: unbasedFtrs, bmbs: unbasedBmbs });
       }
     });
     return bad;
