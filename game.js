@@ -2600,12 +2600,21 @@
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       const k = e.key.toLowerCase();
-      if (k === 'r') {
-        const b = document.getElementById('btn-act-res');
-        if (b && !b.disabled) b.click();
-      } else if (k === 's') {
-        const b = document.getElementById('btn-swap');
-        if (b && !b.disabled) b.click();
+      const tbKeyMap = {
+        q: 'btn-act-res',
+        w: 'btn-act-all',
+        e: 'btn-only-land',
+        r: 'btn-only-air',
+        t: 'btn-only-sea',
+        a: 'btn-swap',
+        s: 'btn-res-all',
+        d: 'btn-res-land',
+        f: 'btn-res-air',
+        g: 'btn-res-sea',
+      };
+      if (tbKeyMap[k]) {
+        const b = document.getElementById(tbKeyMap[k]);
+        if (b && !b.disabled) { e.preventDefault(); b.click(); }
       }
     });
   }
