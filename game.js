@@ -356,22 +356,33 @@
   function canMove(srcTile, dstTile, movingUnits, nationId) {
     if (!movingUnits.length) return { ok: false, reason: 'No active units selected.' };
     if (!srcTile.adjacent.includes(dstTile.code)) return { ok: false, reason: 'Not adjacent.' };
-    if (minMove(movingUnits) < 1) return { ok: false, reason: 'Not enough movement points.' };
 
     const hasLand = movingUnits.some(u => UNITS[u.code].cls === 'land');
     const hasSea = movingUnits.some(u => UNITS[u.code].cls === 'sea');
     const allAir = movingUnits.every(u => UNITS[u.code].cls === 'air');
+    const movingTrnCap = movingUnits.reduce((a, u) => a + (u.code === 'TRN' ? u.count * 2 : 0), 0);
+    const movingLandW = movingUnits.reduce((a, u) => a + (u.code === 'INF' ? u.count : (u.code === 'ARM' ? u.count * 2 : 0)), 0);
+
+    // When sailing embarked land units aboard moving Transports, check the carrier's move points
+    if (srcTile.kind === 'sea' && dstTile.kind === 'sea' && hasLand && movingTrnCap >= movingLandW) {
+      const carriers = movingUnits.filter(u => UNITS[u.code].cls !== 'land');
+      if (!carriers.length || minMove(carriers) < 1) {
+        return { ok: false, reason: 'Not enough movement points.' };
+      }
+    } else if (minMove(movingUnits) < 1) {
+      return { ok: false, reason: 'Not enough movement points.' };
+    }
 
     if (hasSea && dstTile.kind === 'land') {
       return { ok: false, reason: 'Sea units can only move into sea zones.' };
     }
     if (hasLand && dstTile.kind === 'sea') {
-      // Boarding transports!
-      const cap = transportCapacity(dstTile, nationId);
+      // Include capacity of Transports sailing WITH this group!
+      const cap = transportCapacity(dstTile, nationId) + movingTrnCap;
       const used = landWeight(dstTile, nationId);
-      const need = movingUnits.reduce((a, u) => a + (u.code === 'INF' ? u.count : (u.code === 'ARM' ? u.count * 2 : 0)), 0);
-      if (cap - used < need) {
-        return { ok: false, reason: `Need enough Transports in ${dstTile.code} (free capacity: ${cap - used} Inf-slots).` };
+      if (cap - used < movingLandW) {
+        const free = Math.max(0, transportCapacity(dstTile, nationId) - used);
+        return { ok: false, reason: `Need enough Transports in ${dstTile.code} (free capacity: ${free} Inf-slots).` };
       }
     }
     // Air units can fly over enemy zones unless attacking!
@@ -577,6 +588,32 @@
     state.nations[natId].resources = Math.max(0, state.nations[natId].resources - mvCost);
 
     const movingArr = detachMoving(src, moving);
+    const carriedArr = [];
+    // Keep embarked land units aboard departing Transports instead of stranding them in open sea!
+    if (src.kind === 'sea' && dst.kind === 'sea') {
+      const movingTrnCap = movingArr.reduce((a, u) => a + (u.code === 'TRN' ? u.count * 2 : 0), 0);
+      const movingLandW = movingArr.reduce((a, u) => a + (u.code === 'INF' ? u.count : (u.code === 'ARM' ? u.count * 2 : 0)), 0);
+      const dstFree = Math.max(0, transportCapacity(dst, natId) - landWeight(dst, natId) + movingTrnCap - movingLandW);
+      let excess = landWeight(src, natId) - transportCapacity(src, natId);
+      let takeW = Math.min(excess, dstFree);
+      if (takeW > 0) {
+        // Pull excess INF/ARM from src (prefer weight-1 INF to pack cleanly, or ARM weight 2)
+        const pool = src.units
+          .filter(u => u.nation === natId && (u.code === 'INF' || u.code === 'ARM') && u.count > 0)
+          .sort((a, b) => (a.code === 'INF' ? -1 : 1) - (b.code === 'INF' ? -1 : 1));
+        for (const u of pool) {
+          if (takeW <= 0) break;
+          const wt = u.code === 'ARM' ? 2 : 1;
+          const maxTake = Math.min(u.count, Math.floor(takeW / wt));
+          if (maxTake <= 0) continue;
+          u.count -= maxTake;
+          takeW -= maxTake * wt;
+          carriedArr.push({ ...u, count: maxTake, carried: true, uid: Math.random().toString(36).slice(2, 9) });
+        }
+        cleanupTile(src);
+      }
+    }
+    const isSailing = src.kind === 'sea' && dst.kind === 'sea';
     const aaLost = applyAA(natId, movingArr, dst);
     const enemies = enemyUnitsOf(dst, natId);
     const isAmp = src.kind === 'sea' && dst.kind === 'land' && enemies.length > 0;
@@ -611,17 +648,19 @@
           dst.units.forEach(u => { if (u.nation === natId) u.active = false; });
         }
         movingArr.filter(u => u.count > 0).forEach(u => {
-          u.move = Math.max(0, u.move - 1);
+          if (!(isSailing && UNITS[u.code].cls === 'land')) u.move = Math.max(0, u.move - 1);
           mergeUnit(dst, u);
         });
+        carriedArr.filter(u => u.count > 0).forEach(u => { delete u.carried; mergeUnit(dst, u); });
         conquerIfPossible(natId, dst, movingArr);
         selectedCode = dst.code;
         res.notes.push('Zone cleared — active units advanced!');
       } else {
         movingArr.filter(u => u.count > 0).forEach(u => {
-          u.move = Math.max(0, u.move - 1);
+          if (!(isSailing && UNITS[u.code].cls === 'land')) u.move = Math.max(0, u.move - 1);
           mergeUnit(src, u);
         });
+        carriedArr.filter(u => u.count > 0).forEach(u => { delete u.carried; mergeUnit(src, u); });
         res.notes.push(res.attDestroyed ? 'Attacking force eliminated!' : 'Defenders held the zone.');
       }
       cleanupTile(src); cleanupTile(dst);
@@ -637,15 +676,17 @@
       dst.units.forEach(u => { if (u.nation === natId) u.active = false; });
     }
     movingArr.filter(u => u.count > 0).forEach(u => {
-      u.move = Math.max(0, u.move - 1);
+      if (!(isSailing && UNITS[u.code].cls === 'land')) u.move = Math.max(0, u.move - 1);
       mergeUnit(dst, u);
     });
+    const carriedCount = carriedArr.reduce((a, u) => a + u.count, 0);
+    carriedArr.filter(u => u.count > 0).forEach(u => { delete u.carried; mergeUnit(dst, u); });
     conquerIfPossible(natId, dst, movingArr);
     cleanupTile(src); cleanupTile(dst);
     selectedCode = dst.code;
     actionMode = null;
     playSfx('goodmov');
-    setMsg(`Moved ${unitTotal} unit(s) to ${dst.name}.` + (aaLost ? ` (AA shot down ${aaLost} air!)` : ''));
+    setMsg(`Moved ${unitTotal} unit(s) to ${dst.name}.` + (carriedCount ? ` (carried ${carriedCount} embarked)` : '') + (aaLost ? ` (AA shot down ${aaLost} air!)` : ''));
     renderAll();
   }
 
