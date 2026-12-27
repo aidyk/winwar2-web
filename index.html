@@ -110,12 +110,11 @@
         <div class="tb-row">
           <button class="win-btn tb-btn" id="btn-abomb" title="Drop Atomic Bomb"><img src="assets/tb_abomb.png" alt="A-Bomb" /></button>
           <button class="win-btn tb-btn" id="btn-unit-list" title="Unit List"><img src="assets/tb_units.png" alt="Units" /></button>
-          <button class="win-btn tb-btn" id="btn-scores" title="Scores & Victory"><img src="assets/tb_scores.png" alt="Scores" /></button>
+          <button class="win-btn tb-btn" id="btn-scores" title="Scores &amp; Victory"><img src="assets/tb_scores.png" alt="Scores" /></button>
         </div>
         <div class="tb-row">
           <button class="win-btn tb-btn" id="btn-prod" title="Production Summary"><img src="assets/tb_prod.png" alt="Prod" /></button>
           <button class="win-btn tb-btn" id="btn-deploy" title="Deployment / Unbased Aircraft"><img src="assets/tb_deploy.png" alt="Deploy" /></button>
-          <button class="win-btn tb-btn" id="btn-system" title="Title Screen / Game Menu"><img src="assets/tb_system.png" alt="System" /></button>
         </div>
       </div>
 
@@ -126,17 +125,24 @@
       </div>
 
       <div class="tb-group" style="flex-direction:row;align-items:center;gap:3px;margin-left:auto;">
-        <button class="win-btn tb-btn big" id="btn-help" title="Help & Unit Stats">?</button>
-        <button class="win-btn tb-btn big primary" id="btn-end-turn" title="End Turn"><img src="assets/tb_fin.png" alt="Fin" /></button>
+        <div style="display:flex;flex-direction:column;gap:1px;">
+          <button class="win-btn tb-btn" id="btn-system" title="System / Title Screen"><img src="assets/tb_system.png" alt="System" /></button>
+          <button class="win-btn tb-btn primary" id="btn-end-turn" title="End Turn"><img src="assets/tb_fin.png" alt="Fin" /></button>
+        </div>
+        <button class="win-btn tb-btn big" id="btn-help" title="Help &amp; Unit Stats">?</button>
       </div>
     </nav>
 
-    <!-- Full-Height Scrollable 2650×1200 Board -->
-    <main id="map-scroll">
-      <div id="board-scale">
-        <div id="board"></div>
-      </div>
-    </main>
+    <!-- Full-Height Scrollable 2650×1200 Board with Edge Wrap Arrows -->
+    <div id="map-wrap">
+      <button id="btn-wrap-left" class="wrap-arrow left" title="Wrap to eastern edge of world">◄</button>
+      <button id="btn-wrap-right" class="wrap-arrow right" title="Wrap to western edge of world">►</button>
+      <main id="map-scroll">
+        <div id="board-scale">
+          <div id="board"></div>
+        </div>
+      </main>
+    </div>
 
     <!-- Slim Classic Bottom Status Bar (matches ww7.jpg!) -->
     <footer id="statusbar">

@@ -152,6 +152,8 @@
       freeForAll: !!cfg?.freeForAll,
       alliedProdMult: cfg?.alliedProd ?? 1.0,
       axisProdMult: cfg?.axisProd ?? 1.0,
+      alliedRandom: cfg?.alliedRandom ?? 5.0,
+      axisRandom: cfg?.axisRandom ?? 5.0,
       vichyFrance: false,
       gerFtrBonus: false,
       gerBomBonus: false,
@@ -159,13 +161,14 @@
       winner: null,
       nations,
       tiles,
-      scores: [], // {turn, allies, axis}
+      scores: [], // {turn, allies, axis, byNation}
       options: {
         music: state ? state.options.music : true,
         sound: state ? state.options.sound : true,
         dragScroll: true,
         autoScroll: true,
         autoReserve: state ? !!state.options.autoReserve : false,
+        autoCloseAI: state ? !!state.options.autoCloseAI : false,
       },
       msg: 'New game started! Germany moves first.',
     };
@@ -288,13 +291,14 @@
     n.turnStartResources = Math.round(n.resources);
     n.atomicSpentThisTurn = 0;
 
-    n.prodHistory.push(Math.round(gross + bombRepair + blockaded));
+    n.prodHistory.push(netProd);
     n.lastProd = {
       turn: state.turn,
       prev,
       gross: Math.round(gross + bombRepair + blockaded),
       bombRepair: Math.round(bombRepair),
       blockaded: Math.round(blockaded),
+      net: netProd,
       granted,
       commitPct: Math.round(n.commit * 100),
       total: Math.round(n.resources),
@@ -901,16 +905,62 @@
         </div>
       `;
       el.querySelector('#nt-frame').onclick = () => { showDetail = !showDetail; redraw(); };
-      el.querySelector('#nt-close').onclick = () => { closeModal(); if (afterClose) afterClose(); };
+      el.querySelector('#nt-close').onclick = () => { closeModal(); };
     };
     redraw();
-    openModal('New Turn Events', el, [], { flush: true });
+    openModal('New Turn Events', el, [], { flush: true, onClose: afterClose });
+  }
+
+  const NATION_ADJ = {
+    USA: 'US', UK: 'British', FRA: 'French', RUS: 'Soviet',
+    GER: 'German', JAP: 'Japanese', IT: 'Italian',
+  };
+  let aiLog = [];
+
+  function nearLandName(tile) {
+    if (tile.kind === 'land') return tile.name;
+    const adjLand = tile.adjacent.map(c => tileByCode[c]).find(t => t && t.kind === 'land');
+    return adjLand ? adjLand.name : tile.code;
+  }
+
+  function snapshotScores() {
+    const byNation = {};
+    TURN_ORDER.forEach(id => {
+      byNation[id] = state.tiles.reduce((s, t) => s + (t.kind === 'land' && t.nation === id ? t.value : 0), 0);
+    });
+    return { turn: state.turn, allies: alliesScore(), axis: axisScore(), byNation };
+  }
+
+  function showComputerLogModal(nid, lines, afterClose) {
+    if (state.options.autoCloseAI) { afterClose(); return; }
+    const n = state.nations[nid];
+    const el = document.createElement('div');
+    el.className = 'ai-wrap';
+    const text = lines.length ? lines.join('\n') : `${NATION_ADJ[nid] || n.name} forces hold their positions.`;
+    el.innerHTML = `
+      <div class="ai-head">
+        <img src="${n.flag}" alt="${n.name}" />
+        <span>${n.name} Computer Player has Completed its Turn</span>
+      </div>
+      <div class="ai-memo">${text}</div>
+      <div class="ai-foot">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-weight:bold;">
+          <input type="checkbox" id="ai-autoclose" ${state.options.autoCloseAI ? 'checked' : ''} /> Auto-Close
+        </label>
+        <button class="win-btn primary" id="ai-close" style="min-width:105px;">Close</button>
+      </div>
+    `;
+    el.querySelector('#ai-autoclose').onchange = (e) => {
+      state.options.autoCloseAI = e.target.checked;
+    };
+    el.querySelector('#ai-close').onclick = () => { closeModal(); };
+    openModal('Computer Turn Summary', el, [], { flush: true, onClose: afterClose });
   }
 
   function advanceTurn() {
     state.turnIdx = (state.turnIdx + 1) % TURN_ORDER.length;
     if (state.turnIdx === 0) {
-      state.scores.push({ turn: state.turn, allies: alliesScore(), axis: axisScore() });
+      state.scores.push(snapshotScores());
       checkVictory();
       if (state.winner) { renderAll(); return; }
       state.turn++;
@@ -937,16 +987,21 @@
     } else {
       aiBusy = true;
       renderAll();
-      showToast(`${n.name} (Computer) is playing Turn ${state.turn}...`, 1500);
+      showToast(`${n.name} Computer Player is Acting ...`, 900);
       setTimeout(() => {
-        runAI(nid);
+        const logs = runAI(nid);
         aiBusy = false;
-        advanceTurn();
-      }, 260);
+        renderAll();
+        if (logs.length > 0 && !state.options.autoCloseAI && Object.values(state.nations).some(x => x.human)) {
+          showComputerLogModal(nid, logs, advanceTurn);
+        } else {
+          advanceTurn();
+        }
+      }, 180);
     }
   }
 
-  // AI weighted by original RULES.TXT!
+  // AI weighted by original RULES.TXT + Randomness slider!
   function aiRuleWeight(natId, tileName) {
     const key = natId === 'RUS' ? 'RUS' : (natId === 'IT' ? 'ITL' : natId);
     let add = 0, mult = 1.0;
@@ -960,28 +1015,54 @@
 
   function runAI(nid) {
     const n = state.nations[nid];
-    // 1. Build units at owned factories
+    const adj = NATION_ADJ[nid] || n.name;
+    const randAmp = (n.side === 'axis' ? (state.axisRandom ?? 5) : (state.alliedRandom ?? 5)) * 4;
+    aiLog = [];
+
+    // 1. Occasionally build a factory in a valuable owned tile (like Italy in ww10.jpg!)
+    const facCandidates = state.tiles
+      .filter(t => t.kind === 'land' && t.nation === nid && t.value >= 3 && t.factories < t.value * 2)
+      .sort((a, b) => b.value - a.value);
+    if (facCandidates.length && n.resources >= 20) {
+      const ft = facCandidates[0];
+      const maxNew = Math.min(2, Math.floor((n.resources - 12) / 10));
+      for (let i = 0; i < maxNew; i++) {
+        if (n.resources < 8) break;
+        n.resources -= 8;
+        ft.factories++;
+        ft.unitsBuilt++; // not usable until next turn
+      }
+    }
+
+    // 2. Build land, air & sea units at owned factories
     const myTiles = state.tiles.filter(t => t.kind === 'land' && t.nation === nid && t.factories > 0)
       .sort((a, b) => b.value - a.value);
     for (const t of myTiles) {
+      const hasPort = !!t.port && !!tileByCode[t.port];
       while (t.unitsBuilt < t.factories && n.resources >= 2) {
         const roll = Math.random();
         let code = 'INF';
-        if (n.resources >= 4 && roll < 0.4) code = 'ARM';
-        else if (n.resources >= unitCost(nid, 'FTR') && t.airStrips > 0 && roll < 0.55) code = 'FTR';
+        if (hasPort && n.resources >= 6 && roll < 0.16) {
+          code = roll < 0.08 ? 'DES' : (n.resources >= 15 && roll < 0.11 ? 'BTL' : 'SUB');
+        } else if (n.resources >= unitCost(nid, 'FTR') && t.airStrips > 0 && roll < 0.30) {
+          code = 'FTR';
+        } else if (n.resources >= 4 && roll < 0.56) {
+          code = 'ARM';
+        }
         const cost = unitCost(nid, code);
         if (n.resources < cost) code = 'INF';
         if (n.resources < unitCost(nid, code)) break;
+        const dst = UNITS[code].cls === 'sea' ? tileByCode[t.port] : t;
         n.resources -= unitCost(nid, code);
         t.unitsBuilt++;
-        mergeUnit(t, { nation: nid, code, count: 1, move: 0, active: false, bombed: false });
+        mergeUnit(dst, { nation: nid, code, count: 1, move: 0, active: false, bombed: false });
       }
     }
-    // 2. Move land forces toward highest-weighted adjacent target
+
+    // 3. Move & attack with land forces toward highest-weighted adjacent target
     state.tiles.filter(t => t.kind === 'land').forEach(src => {
       const land = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
       if (!land.length) return;
-      // Leave garrison in capital
       if (src.capital && src.nation === nid) {
         const inf = land.find(u => u.code === 'INF');
         if (inf && inf.count <= 3 && land.length === 1) return;
@@ -992,13 +1073,17 @@
         if (!dst || dst.kind !== 'land') return;
         if (sideOf(dst.nation) === 'neutral' && (!canAttackNeutral(nid) || dst.value < 2)) return;
         const rw = aiRuleWeight(nid, dst.name);
-        let w = dst.value * 12;
+        let w = dst.value * 12 + (Math.random() - 0.5) * randAmp;
         if (isHostile(nid, dst.nation)) {
-          const myP = land.reduce((a, u) => a + u.count * UNITS[u.code].atk, 0);
-          const enP = enemyUnitsOf(dst, nid).reduce((a, u) => a + u.count * UNITS[u.code].def, 0);
+          const myP = land.reduce((a, u) => a + u.count * unitAtk(nid, u.code), 0);
+          const enP = enemyUnitsOf(dst, nid).reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
           if (enP === 0) w += 180;
           else if (myP >= enP * 1.1) w += 80;
           else w -= 120;
+        } else if (sideOf(dst.nation) === 'neutral') {
+          const myP = land.reduce((a, u) => a + u.count * unitAtk(nid, u.code), 0);
+          const enP = neutralUnitsOf(dst, nid).reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
+          w += myP >= enP * 1.15 ? 90 : -140;
         } else if (dst.nation === nid) {
           w = -25;
         }
@@ -1006,20 +1091,69 @@
         if (w > bestW) { bestW = w; bestDst = dst; }
       });
       if (bestDst && bestW > 20) {
-        // Detach up to half if capital
-        const moving = land.map(u => ({ ...u, active: true }));
-        src.units.forEach(u => { u.active = moving.some(m => m.uid === u.uid); });
+        const hadEnemy = enemyUnitsOf(bestDst, nid).length > 0 || sideOf(bestDst.nation) === 'neutral';
+        const prevOwner = bestDst.nation;
+        src.units.forEach(u => {
+          u.active = (u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
+        });
         if (src.capital && src.nation === nid) {
           const inf = src.units.find(u => u.nation === nid && u.code === 'INF' && u.active);
           if (inf && inf.count > 3) {
-            const keep = 3;
-            mergeUnit(src, { nation: nid, code: 'INF', count: keep, move: inf.move, active: false, bombed: false });
-            inf.count -= keep;
+            mergeUnit(src, { nation: nid, code: 'INF', count: 3, move: inf.move, active: false, bombed: false });
+            inf.count -= 3;
           }
         }
+        if (hadEnemy) aiLog.push(`${adj} forces attack ${bestDst.name}!`);
         executeMove(src.code, bestDst.code);
+        if (bestDst.nation === nid && prevOwner !== nid) {
+          aiLog.push(`${adj} forces have conquered ${bestDst.name}!`);
+        }
       }
     });
+
+    // 4. Move & engage enemy fleets with sea units!
+    state.tiles.filter(t => t.kind === 'sea').forEach(src => {
+      const sea = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'sea' && u.move >= 1 && u.count > 0);
+      if (!sea.length) return;
+      const myP = sea.reduce((a, u) => a + u.count * unitAtk(nid, u.code), 0);
+      let target = null, bestScore = -9999;
+      src.adjacent.forEach(ac => {
+        const dst = tileByCode[ac];
+        if (!dst || dst.kind !== 'sea') return;
+        const enemies = enemyUnitsOf(dst, nid);
+        if (!enemies.length) return;
+        const enP = enemies.reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
+        const sc = (myP - enP * 0.85) + (Math.random() - 0.5) * randAmp;
+        if (sc > bestScore && myP >= enP * 0.75) { bestScore = sc; target = dst; }
+      });
+      if (target) {
+        src.units.forEach(u => {
+          u.active = (u.nation === nid && UNITS[u.code].cls === 'sea' && u.move >= 1 && u.count > 0);
+        });
+        aiLog.push(`${adj} fleet engages enemy fleet near ${nearLandName(target)}!`);
+        executeMove(src.code, target.code);
+      }
+    });
+
+    // 5. Air units: launch opportunistic air strikes against weak adjacent enemy zones
+    state.tiles.filter(t => t.kind === 'land').forEach(src => {
+      const air = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'air' && u.move >= 2 && u.count > 0);
+      if (!air.length) return;
+      const ftrCnt = air.filter(u => u.code === 'FTR').reduce((a, u) => a + u.count, 0);
+      if (ftrCnt < 2) return;
+      const adjEnemy = src.adjacent
+        .map(c => tileByCode[c])
+        .find(d => d && d.kind === 'sea' && enemyUnitsOf(d, nid).length > 0 && enemyUnitsOf(d, nid).length <= 3);
+      if (adjEnemy && Math.random() < 0.45) {
+        src.units.forEach(u => {
+          u.active = (u.nation === nid && u.code === 'FTR' && u.move >= 2 && u.count > 0);
+        });
+        aiLog.push(`${adj} air units engage enemy fleet near ${nearLandName(adjEnemy)}!`);
+        executeMove(src.code, adjEnemy.code, { airStrike: true });
+      }
+    });
+
+    return aiLog;
   }
 
   // --- Board DOM Build & Render ---
@@ -1340,6 +1474,7 @@
   }
 
   // --- Modals ---
+  let modalOnClose = null;
   function openModal(title, content, buttons = [], opts = {}) {
     document.getElementById('modal-title').textContent = title;
     const b = document.getElementById('modal-body');
@@ -1356,9 +1491,15 @@
     });
     b.style.padding = opts.flush ? '0' : '10px';
     f.style.display = buttons.length ? 'flex' : 'none';
+    modalOnClose = opts.onClose || null;
     document.getElementById('modal-backdrop').classList.remove('hidden');
   }
-  function closeModal() { document.getElementById('modal-backdrop').classList.add('hidden'); }
+  function closeModal(runCallback = true) {
+    document.getElementById('modal-backdrop').classList.add('hidden');
+    const cb = modalOnClose;
+    modalOnClose = null;
+    if (runCallback && cb) cb();
+  }
   function showConfirm(title, html, onYes) {
     openModal(title, `<div style="max-width:340px;line-height:1.4;">${html}</div>`, [
       { label: 'No', onClick: closeModal },
@@ -1368,43 +1509,89 @@
 
   function showSplash() {
     const hasSave = !!localStorage.getItem(SAVE_KEY);
+    let showingCredits = false;
     const el = document.createElement('div');
     el.className = 'splash-wrap';
-    el.innerHTML = `
-      <img src="assets/splash.png" alt="WinWar II 3.0" />
-      <div class="splash-title">
-        <h1>WinWar II</h1>
-        <p>Version 3.0 · Web Port (Fingal's Cave BGM)</p>
-      </div>
-      <div class="splash-btns">
-        <button class="win-btn primary" id="sp-new">Begin a New Game...</button>
-        <button class="win-btn" id="sp-quick">Quick Play (Germany vs AI)</button>
-        <button class="win-btn" id="sp-usa">Quick Play (USA vs AI)</button>
-        <button class="win-btn" id="sp-load" ${hasSave ? '' : 'disabled'}>Load Saved Game</button>
-        <button class="win-btn" id="sp-about">About WinWar II 3.0...</button>
-      </div>
-    `;
+    const redraw = () => {
+      el.innerHTML = `
+        <div class="splash-photo-panel">
+          ${showingCredits
+            ? `<div class="splash-credits">
+                <strong style="color:#fff;font-size:16px;">WinWar II 3.07 Credits</strong><br /><br />
+                <strong>Design and Programming:</strong><br />Dion Kurczek<br /><br />
+                <strong>Support and Assistance:</strong><br />Sybil Kostrzewski<br /><br />
+                <strong>MIDI Soundtrack (FINGAL.MID):</strong><br />David G. Baldwin<br /><br />
+                <strong>Atomic Blast Photo Courtesy:</strong><br />Jeffrey Slaton<br /><br />
+                <hr style="border-color:#555;" />
+                <div style="text-align:left;font-size:12px;">
+                  <strong>Revision Log (from original exe):</strong><br />
+                  • 3.01 (6/28/95): Fixed transport overflow &amp; Madagascar/Solomons adjacency.<br />
+                  • 3.02 (7/18/95): Added US code-breaking bonus &amp; improved AI defense.<br />
+                  • 3.03 (7/31/95): Added OriginalValue for atomic bombing scoring.<br />
+                  • 3.04 (8/1/95): Fixed Solomon Island bug.<br />
+                  • 3.05 (8/4/95): Added Auto-Close on computer player screen.<br />
+                  • 3.06 (8/9/95): Fixed computer landing air units.<br />
+                  • 3.07 (9/23/95): Windows 95 interface enhancements.
+                </div>
+              </div>`
+            : `<img src="assets/splash.png" alt="WinWar II 3.0" />`
+          }
+        </div>
+        <div class="splash-right">
+          <div class="splash-title">
+            <h1>WinWar II</h1>
+            <p>© 1995 Silicon Commander Games</p>
+            <p style="font-size:11px;color:#b8d8ff;">Web Port · Fingal's Cave BGM</p>
+          </div>
+          <div class="splash-btns">
+            <button class="win-btn primary" id="sp-new">Begin a <u>N</u>ew Game</button>
+            <button class="win-btn" id="sp-load" ${hasSave ? '' : 'disabled'}><u>O</u>pen a Saved Game</button>
+            <button class="win-btn" id="sp-quick">Quick Play (Germany vs AI)</button>
+            <button class="win-btn" id="sp-usa">Quick Play (USA vs AI)</button>
+            <button class="win-btn" id="sp-help">View <u>D</u>ocumentation</button>
+            <button class="win-btn" id="sp-credits">${showingCredits ? 'Show Photo' : 'WinWar II 3.0 Credits'}</button>
+            <button class="win-btn" id="sp-about">About Web Port...</button>
+            <button class="win-btn" id="sp-close">Not <u>T</u>his Time</button>
+          </div>
+        </div>
+      `;
+      el.querySelector('#sp-new').onclick = () => { closeModal(); showNewGameModal(); };
+      el.querySelector('#sp-quick').onclick = () => { closeModal(); startNewGame({ humans: { GER: true } }); };
+      el.querySelector('#sp-usa').onclick = () => { closeModal(); startNewGame({ humans: { USA: true } }); };
+      el.querySelector('#sp-load').onclick = () => { closeModal(); loadGame(); };
+      el.querySelector('#sp-help').onclick = showHelpModal;
+      el.querySelector('#sp-credits').onclick = () => { showingCredits = !showingCredits; redraw(); };
+      el.querySelector('#sp-about').onclick = showAboutModal;
+      el.querySelector('#sp-close').onclick = closeModal;
+    };
+    redraw();
     openModal('WinWar II 3.0', el, [], { flush: true });
-    el.querySelector('#sp-new').onclick = () => { closeModal(); showNewGameModal(); };
-    el.querySelector('#sp-quick').onclick = () => { closeModal(); startNewGame({ humans: { GER: true } }); };
-    el.querySelector('#sp-usa').onclick = () => { closeModal(); startNewGame({ humans: { USA: true } }); };
-    el.querySelector('#sp-load').onclick = () => { closeModal(); loadGame(); };
-    el.querySelector('#sp-about').onclick = showAboutModal;
   }
 
   function showNewGameModal() {
     const humans = { GER: true };
     const el = document.createElement('div');
+    el.style.minWidth = '540px';
     el.innerHTML = `
+      <div style="display:flex;align-items:baseline;gap:12px;margin-bottom:8px;">
+        <span style="font-family:'Times New Roman',serif;font-size:28px;color:#0000cc;text-decoration:underline;font-weight:bold;">WinWar II</span>
+        <span style="font-family:'Times New Roman',serif;font-size:18px;color:#000080;">New Game Options</span>
+      </div>
       <div class="ng-grid">
-        <div class="ng-side allies"><h3>Allies</h3><div id="ng-a"></div></div>
-        <div class="ng-side axis"><h3>Axis</h3><div id="ng-x"></div></div>
+        <div class="ng-side allies"><h3>The Allies</h3><div id="ng-a"></div></div>
+        <div class="ng-side axis"><h3>The Axis</h3><div id="ng-x"></div></div>
       </div>
-      <div style="display:flex;gap:12px;align-items:center;margin-bottom:6px;">
-        <label>Allied Prod %: <input type="number" id="ng-ap" value="100" min="25" max="300" style="width:56px;" /></label>
-        <label>Axis Prod %: <input type="number" id="ng-xp" value="100" min="25" max="300" style="width:56px;" /></label>
-        <label><input type="checkbox" id="ng-ffa" /> Free For All</label>
+      <div class="ng-sliders">
+        <div>
+          <div class="ng-slider-row"><span>Randomness:</span><input type="range" id="ng-ar" min="0" max="20" step="0.5" value="5" /><span class="ng-slider-val" id="ng-ar-v">5.0</span></div>
+          <div class="ng-slider-row"><span>Production:</span><input type="range" id="ng-ap" min="0.25" max="3" step="0.05" value="1" /><span class="ng-slider-val" id="ng-ap-v">1.00</span></div>
+        </div>
+        <div>
+          <div class="ng-slider-row"><span>Randomness:</span><input type="range" id="ng-xr" min="0" max="20" step="0.5" value="5" /><span class="ng-slider-val" id="ng-xr-v">5.0</span></div>
+          <div class="ng-slider-row"><span>Production:</span><input type="range" id="ng-xp" min="0.25" max="3" step="0.05" value="1" /><span class="ng-slider-val" id="ng-xp-v">1.00</span></div>
+        </div>
       </div>
+      <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-ffa" /> Free For All Mode</label>
     `;
     ['USA','UK','RUS','FRA','GER','IT','JAP'].forEach(id => {
       const n = D.nations[id];
@@ -1417,15 +1604,25 @@
       };
       (n.side === 'allies' ? el.querySelector('#ng-a') : el.querySelector('#ng-x')).appendChild(row);
     });
+    const bindRng = (id, vid, dec) => {
+      const inp = el.querySelector(id), lbl = el.querySelector(vid);
+      inp.oninput = () => { lbl.textContent = Number(inp.value).toFixed(dec); };
+    };
+    bindRng('#ng-ar', '#ng-ar-v', 1);
+    bindRng('#ng-xr', '#ng-xr-v', 1);
+    bindRng('#ng-ap', '#ng-ap-v', 2);
+    bindRng('#ng-xp', '#ng-xp-v', 2);
     openModal('New Game Options', el, [
       { label: 'Cancel', onClick: closeModal },
-      { label: 'Start Game', primary: true, onClick: () => {
-        if (!Object.values(humans).some(Boolean)) { showToast('Pick at least one Human player.'); return; }
+      { label: 'OK', primary: true, onClick: () => {
+        if (!Object.values(humans).some(Boolean)) { showToast('Please make at least one Player Human.'); return; }
         closeModal();
         startNewGame({
           humans,
-          alliedProd: Number(el.querySelector('#ng-ap').value) / 100,
-          axisProd: Number(el.querySelector('#ng-xp').value) / 100,
+          alliedProd: Number(el.querySelector('#ng-ap').value),
+          axisProd: Number(el.querySelector('#ng-xp').value),
+          alliedRandom: Number(el.querySelector('#ng-ar').value),
+          axisRandom: Number(el.querySelector('#ng-xr').value),
           freeForAll: el.querySelector('#ng-ffa').checked,
         });
       }},
@@ -1451,32 +1648,127 @@
     } else {
       aiBusy = true;
       renderAll();
-      setTimeout(() => { runAI(curNationId()); aiBusy = false; advanceTurn(); }, 250);
+      setTimeout(() => {
+        const logs = runAI(curNationId());
+        aiBusy = false;
+        renderAll();
+        if (logs.length > 0 && !state.options.autoCloseAI && Object.values(state.nations).some(x => x.human)) {
+          showComputerLogModal(curNationId(), logs, advanceTurn);
+        } else {
+          advanceTurn();
+        }
+      }, 220);
     }
     syncAudioUI();
   }
 
+  function drawProdChart(canvas, hist, color) {
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    ctx.fillStyle = '#c0c0c0';
+    ctx.fillRect(0, 0, W, H);
+    const padL = 40, padR = 18, padT = 22, padB = 30;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    const vals = hist.length ? hist : [0];
+    const maxV = Math.max(10, Math.ceil(Math.max(...vals) * 1.15 / 10) * 10);
+
+    // 3D-style back wall matching ww6.jpg
+    const d3 = 12;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(padL + d3, padT - d3, pw - d3, ph);
+    ctx.strokeStyle = '#606060';
+    ctx.strokeRect(padL + d3, padT - d3, pw - d3, ph);
+    ctx.fillStyle = '#808080';
+    ctx.beginPath();
+    ctx.moveTo(padL, padT); ctx.lineTo(padL + d3, padT - d3);
+    ctx.lineTo(padL + d3, padT + ph - d3); ctx.lineTo(padL, padT + ph);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    // Y ticks
+    ctx.fillStyle = '#000'; ctx.font = 'bold 10px Arial'; ctx.textAlign = 'right';
+    for (let i = 0; i <= 5; i++) {
+      const y = padT + ph - (i / 5) * ph;
+      const v = Math.round((i / 5) * maxV);
+      ctx.fillText(String(v), padL - 5, y + 3);
+      ctx.strokeStyle = '#d8d8d8';
+      ctx.beginPath(); ctx.moveTo(padL + d3, y - d3); ctx.lineTo(padL + pw, y - d3); ctx.stroke();
+    }
+
+    // 3D Bars
+    const slotW = (pw - d3) / vals.length;
+    const barW = Math.max(8, Math.min(90, slotW * 0.72));
+    vals.forEach((v, i) => {
+      const bh = Math.max(2, (v / maxV) * ph);
+      const x = padL + i * slotW + (slotW - barW) / 2;
+      const y = padT + ph - bh;
+      // Front face
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, barW, bh);
+      // Top bevel face
+      ctx.fillStyle = color === '#0000cc' ? '#3344ff' : '#cc3333';
+      ctx.beginPath();
+      ctx.moveTo(x, y); ctx.lineTo(x + d3, y - d3);
+      ctx.lineTo(x + barW + d3, y - d3); ctx.lineTo(x + barW, y);
+      ctx.closePath(); ctx.fill();
+      // Right bevel face
+      ctx.fillStyle = color === '#0000cc' ? '#000080' : '#660000';
+      ctx.beginPath();
+      ctx.moveTo(x + barW, y); ctx.lineTo(x + barW + d3, y - d3);
+      ctx.lineTo(x + barW + d3, y + bh - d3); ctx.lineTo(x + barW, y + bh);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#800000'; ctx.textAlign = 'center';
+      ctx.fillText(String(i + 1), x + barW / 2, padT + ph + 13);
+    });
+    ctx.fillStyle = '#000'; ctx.textAlign = 'center';
+    ctx.fillText('Turn', padL + pw / 2, H - 5);
+  }
+
   function showProductionModal(nid) {
     const n = state.nations[nid];
-    const p = n.lastProd || { prev: 0, gross: 0, bombRepair: 0, blockaded: 0, granted: 0, commitPct: 100, total: Math.round(n.resources) };
-    const html = `
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px;border:1px solid #808080;box-shadow:inset 1px 1px 0 #fff;">
-        <img src="${n.flag}" style="width:31px;height:19px;image-rendering:pixelated;" />
+    const p = n.lastProd || {
+      prev: 0, gross: 0, bombRepair: 0, blockaded: 0,
+      net: 0, granted: 0, commitPct: Math.round(n.commit * 100), total: Math.round(n.resources),
+    };
+    const net = (p.net !== undefined) ? p.net : Math.max(0, p.gross - p.bombRepair - p.blockaded);
+    const el = document.createElement('div');
+    el.className = 'prod-wrap';
+    el.innerHTML = `
+      <div class="prod-header">
+        <img src="${n.flag}" alt="${n.name}" />
+        <div class="prod-header-name">${n.name} — Turn ${state.turn}</div>
+      </div>
+      <div class="prod-body">
         <div>
-          <div style="font-family:'Times New Roman',serif;font-size:18px;font-weight:bold;text-decoration:underline;color:#000080;">${n.name}</div>
-          <div style="font-size:10px;">Turn ${state.turn} · National Commitment: ${p.commitPct}%</div>
+          <div class="prod-h">Production This Turn:</div>
+          <div class="prod-grid">
+            <span>Gross Production:</span><span class="prod-val">${p.gross}</span>
+            <span>Bombing Repair:</span><span class="prod-val bad">${p.bombRepair}</span>
+            <span>Resources Blockaded:</span><span class="prod-val bad">${p.blockaded}</span>
+            <div class="prod-sep"></div>
+            <span>Net Production:</span><span class="prod-val">${net}</span>
+            <span>Resources Granted:</span><span class="prod-val">${p.granted}</span>
+            <span>Left Over:</span><span class="prod-val">${p.prev}</span>
+            <div class="prod-sep"></div>
+            <span>Total Resources:</span><span class="prod-val">${p.total}</span>
+          </div>
+          ${(nid === 'USA' || nid === 'RUS') ? `
+            <div class="prod-commit">
+              <span>${nid === 'USA' ? 'US' : 'USSR'} Commitment:</span>
+              <span class="prod-val" style="min-width:50px;">${p.commitPct}%</span>
+            </div>` : ''}
+        </div>
+        <div>
+          <div class="prod-h">Historical Net Production:</div>
+          <div class="prod-chart-box"><canvas id="prod-canvas" width="340" height="248"></canvas></div>
         </div>
       </div>
-      <div class="prod-grid">
-        <span>Unspent From Last Turn:</span><span class="prod-val">${p.prev}</span>
-        <span>Gross Production:</span><span class="prod-val">${p.gross}</span>
-        <span>Bombing Repair:</span><span class="prod-val bad">-${p.bombRepair}</span>
-        <span>Submarine Blockade:</span><span class="prod-val bad">-${p.blockaded}</span>
-        <span>Resources Granted:</span><span class="prod-val">+${p.granted}</span>
-        <span>Total Available:</span><span class="prod-val">${p.total}</span>
+      <div class="prod-foot">
+        <button class="win-btn primary" id="prod-close" style="min-width:110px;">Close</button>
       </div>
     `;
-    openModal('Production Summary', html, [{ label: 'OK', primary: true, onClick: closeModal }]);
+    el.querySelector('#prod-close').onclick = closeModal;
+    openModal('Production', el, [], { flush: true });
+    drawProdChart(el.querySelector('#prod-canvas'), n.prodHistory || [net], n.side === 'axis' ? '#aa0000' : '#0000cc');
   }
 
   function showBuildUnitsModal() {
@@ -1768,17 +2060,129 @@
       </div>`, [{ label: 'Close', primary: true, onClick: closeModal }]);
   }
 
+  const NATION_CHART_COLORS = {
+    GER: '#222222', FRA: '#3366ff', IT: '#008800', RUS: '#cc0000',
+    JAP: '#ff4444', UK: '#000088', USA: '#00aacc',
+  };
+
   function showScoresModal() {
-    const ax = axisScore(), al = alliesScore();
-    const rows = TURN_ORDER.map(id => {
-      const n = state.nations[id];
-      const val = state.tiles.reduce((s, t) => s + (t.kind === 'land' && t.nation === id ? t.value : 0), 0);
-      return `<tr><td><img src="${n.flag}" style="width:22px;height:13px;vertical-align:middle;margin-right:4px;" />${n.name}</td><td>${n.side}</td><td class="num">${val}</td><td class="num">${Math.round(n.commit * 100)}%</td><td class="num">${Math.round(n.resources)}</td></tr>`;
-    }).join('');
-    openModal(`Scores — Turn ${state.turn}`, `
-      <div class="note-box"><strong>Allies: ${al}</strong> &nbsp;|&nbsp; <strong>Axis: ${ax}</strong> &nbsp;(Axis wins ≥120 · Allies win ≤40)</div>
-      <table class="ww-table"><tr><th>Nation</th><th>Side</th><th class="num">Zones Val</th><th class="num">Commit</th><th class="num">RP</th></tr>${rows}</table>`,
-      [{ label: 'OK', primary: true, onClick: closeModal }]);
+    const curSnap = snapshotScores();
+    const series = [...state.scores, curSnap];
+    const ax = curSnap.axis, al = curSnap.allies;
+    const tot = Math.max(1, ax + al);
+    const axPct = Math.round((ax / tot) * 100);
+    let mode = 'nation';
+    const el = document.createElement('div');
+    el.className = 'sc-wrap';
+    el.innerHTML = `
+      <div class="sc-topbar">
+        <div class="sc-panel-title">Historical Scores</div>
+        <div class="sc-radios">
+          <label><input type="radio" name="sc-mode" value="nation" checked /> Nation Scores</label>
+          <label><input type="radio" name="sc-mode" value="alliance" /> Alliance Scores</label>
+        </div>
+      </div>
+      <div class="sc-chart-card"><canvas id="sc-hist" width="590" height="190"></canvas></div>
+      <div class="sc-bottom">
+        <div>
+          <div class="sc-panel-title" style="margin-bottom:4px;">Scores on Turn ${state.turn}</div>
+          <div class="sc-chart-card"><canvas id="sc-cur" width="356" height="132"></canvas></div>
+        </div>
+        <div style="display:flex;flex-direction:column;justify-content:space-between;height:100%;">
+          <div>
+            <div class="sc-summary-box" style="color:#000080;">Allied Score: ${al}</div>
+            <div class="sc-summary-box" style="color:#800000;">Axis Score: ${ax} (${axPct}%)</div>
+            <div style="font-size:10px;color:#fff;text-align:center;line-height:1.35;">
+              Axis wins ≥ 120 · Allies win ≤ 40
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+            <button class="win-btn primary" id="sc-close" style="min-width:120px;">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const drawHist = () => {
+      const c = el.querySelector('#sc-hist');
+      const ctx = c.getContext('2d');
+      const W = c.width, H = c.height;
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      const padL = 36, padR = 14, padT = 14, padB = 24;
+      const pw = W - padL - padR, ph = H - padT - padB;
+      const maxY = Math.max(40, mode === 'alliance'
+        ? Math.ceil(Math.max(...series.map(s => Math.max(s.allies, s.axis))) * 1.15 / 10) * 10
+        : Math.ceil(Math.max(...series.flatMap(s => Object.values(s.byNation || {}))) * 1.15 / 10) * 10);
+
+      ctx.strokeStyle = '#e0e0e0'; ctx.fillStyle = '#000'; ctx.font = '10px Arial'; ctx.textAlign = 'right';
+      for (let i = 0; i <= 4; i++) {
+        const y = padT + ph - (i / 4) * ph;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+        ctx.fillText(String(Math.round((i / 4) * maxY)), padL - 4, y + 3);
+      }
+      ctx.strokeStyle = '#404040'; ctx.strokeRect(padL, padT, pw, ph);
+
+      const xFor = (i) => series.length <= 1 ? padL + pw / 2 : padL + (i / (series.length - 1)) * pw;
+      const yFor = (v) => padT + ph - (v / maxY) * ph;
+      const drawLine = (vals, col) => {
+        ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath();
+        vals.forEach((v, i) => {
+          const x = xFor(i), y = yFor(v);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        vals.forEach((v, i) => { ctx.beginPath(); ctx.arc(xFor(i), yFor(v), 2.5, 0, Math.PI * 2); ctx.fill(); });
+      };
+
+      if (mode === 'alliance') {
+        drawLine(series.map(s => s.allies), '#0000cc');
+        drawLine(series.map(s => s.axis), '#cc0000');
+      } else {
+        TURN_ORDER.forEach(id => {
+          drawLine(series.map(s => (s.byNation && s.byNation[id]) || 0), NATION_CHART_COLORS[id]);
+        });
+      }
+      ctx.fillStyle = '#000'; ctx.textAlign = 'center';
+      series.forEach((s, i) => {
+        if (series.length <= 12 || i % Math.ceil(series.length / 10) === 0 || i === series.length - 1) {
+          ctx.fillText('T' + s.turn, xFor(i), H - 7);
+        }
+      });
+    };
+
+    const drawCur = () => {
+      const c = el.querySelector('#sc-cur');
+      const ctx = c.getContext('2d');
+      const W = c.width, H = c.height;
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      const padL = 32, padR = 10, padT = 12, padB = 22;
+      const pw = W - padL - padR, ph = H - padT - padB;
+      const vals = TURN_ORDER.map(id => curSnap.byNation[id] || 0);
+      const maxV = Math.max(10, Math.ceil(Math.max(...vals) * 1.15 / 5) * 5);
+      ctx.strokeStyle = '#404040'; ctx.strokeRect(padL, padT, pw, ph);
+      const sw = pw / TURN_ORDER.length;
+      TURN_ORDER.forEach((id, i) => {
+        const v = vals[i];
+        const bh = Math.max(2, (v / maxV) * ph);
+        const bw = sw * 0.65;
+        const x = padL + i * sw + (sw - bw) / 2;
+        const y = padT + ph - bh;
+        ctx.fillStyle = NATION_CHART_COLORS[id];
+        ctx.fillRect(x, y, bw, bh);
+        ctx.fillStyle = '#000'; ctx.font = 'bold 9px Arial'; ctx.textAlign = 'center';
+        ctx.fillText(String(v), x + bw / 2, y - 2);
+        ctx.fillText(id, x + bw / 2, H - 6);
+      });
+    };
+
+    el.querySelectorAll('input[name="sc-mode"]').forEach(rb => {
+      rb.onchange = () => { mode = rb.value; drawHist(); };
+    });
+    el.querySelector('#sc-close').onclick = closeModal;
+    openModal('Current Score', el, [], { flush: true });
+    drawHist();
+    drawCur();
   }
 
   function showHelpModal() {
@@ -1892,15 +2296,34 @@
       sc.scrollTop = Math.max(0, fy * D.boardHeight * zoom - sc.clientHeight / 2);
       renderMinimap();
     };
-    document.getElementById('map-scroll').addEventListener('scroll', renderMinimap);
-    document.getElementById('btn-zoom-out').onclick = () => { setZoom(zoom - 0.15); renderMinimap(); };
-    document.getElementById('btn-zoom-in').onclick = () => { setZoom(zoom + 0.15); renderMinimap(); };
-    document.getElementById('btn-zoom-half').onclick = () => { setZoom(0.5); renderMinimap(); };
-    document.getElementById('btn-zoom-1x').onclick = () => { setZoom(1.0); renderMinimap(); };
+    const syncWrapArrows = () => {
+      const scEl = document.getElementById('map-scroll');
+      const bl = document.getElementById('btn-wrap-left');
+      const br = document.getElementById('btn-wrap-right');
+      if (!bl || !br) return;
+      const canScroll = scEl.scrollWidth > scEl.clientWidth + 4;
+      bl.classList.toggle('visible', canScroll && scEl.scrollLeft <= 10);
+      br.classList.toggle('visible', canScroll && scEl.scrollLeft + scEl.clientWidth >= scEl.scrollWidth - 10);
+    };
+    document.getElementById('map-scroll').addEventListener('scroll', () => { renderMinimap(); syncWrapArrows(); });
+    document.getElementById('btn-wrap-left').onclick = () => {
+      const scEl = document.getElementById('map-scroll');
+      scEl.scrollLeft = Math.max(0, scEl.scrollWidth - scEl.clientWidth);
+      syncWrapArrows(); renderMinimap();
+    };
+    document.getElementById('btn-wrap-right').onclick = () => {
+      const scEl = document.getElementById('map-scroll');
+      scEl.scrollLeft = 0;
+      syncWrapArrows(); renderMinimap();
+    };
+    document.getElementById('btn-zoom-out').onclick = () => { setZoom(zoom - 0.15); renderMinimap(); syncWrapArrows(); };
+    document.getElementById('btn-zoom-in').onclick = () => { setZoom(zoom + 0.15); renderMinimap(); syncWrapArrows(); };
+    document.getElementById('btn-zoom-half').onclick = () => { setZoom(0.5); renderMinimap(); syncWrapArrows(); };
+    document.getElementById('btn-zoom-1x').onclick = () => { setZoom(1.0); renderMinimap(); syncWrapArrows(); };
     document.getElementById('btn-zoom-fit').onclick = () => {
-      const sc = document.getElementById('map-scroll');
-      setZoom(Math.min(sc.clientWidth / D.boardWidth, sc.clientHeight / D.boardHeight));
-      renderMinimap();
+      const scEl = document.getElementById('map-scroll');
+      setZoom(Math.min(scEl.clientWidth / D.boardWidth, scEl.clientHeight / D.boardHeight));
+      renderMinimap(); syncWrapArrows();
     };
 
     const sc = document.getElementById('map-scroll');

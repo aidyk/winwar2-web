@@ -176,6 +176,11 @@ html, body {
 #minimap-canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
 
 /* Board Viewport */
+#map-wrap {
+  flex: 1; min-height: 0;
+  position: relative;
+  display: flex;
+}
 #map-scroll {
   flex: 1; min-height: 0;
   overflow: auto;
@@ -186,6 +191,29 @@ html, body {
   border-right: 2px solid var(--light);
   border-bottom: 2px solid var(--light);
 }
+.wrap-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 44px;
+  background: rgba(0, 64, 192, 0.85);
+  color: #ffffff;
+  border: 2px solid #88ccff;
+  font-size: 13px;
+  font-weight: bold;
+  cursor: pointer;
+  z-index: 35;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  box-shadow: 1px 1px 0 #000;
+}
+.wrap-arrow.visible { display: flex; }
+.wrap-arrow:hover { background: #1a66ff; }
+.wrap-arrow.left { left: 6px; }
+.wrap-arrow.right { right: 20px; }
 #map-scroll.moving-mode { cursor: crosshair; }
 #map-scroll.dragging { cursor: grabbing; }
 
@@ -496,16 +524,278 @@ html, body {
 .win-body { padding: 10px; overflow-y: auto; }
 .win-footer { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 10px 10px; }
 
-/* Splash */
-.splash-wrap { position: relative; width: 334px; height: 422px; background: #000; overflow: hidden; }
-.splash-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.splash-title {
-  position: absolute; top: 14px; left: 14px; color: #fff;
-  text-shadow: 2px 2px 0 #000, -1px -1px 0 #000;
+/* Splash (side-by-side matching ww1.jpg & TFRMSPLASH.dfm) */
+.splash-wrap {
+  display: flex;
+  background: #000080;
+  padding: 8px;
+  gap: 12px;
+  width: 616px;
+  max-width: 92vw;
+  align-items: stretch;
 }
-.splash-title h1 { margin: 0; font-family: "Times New Roman", serif; font-size: 32px; }
-.splash-title p { margin: 2px 0 0; font-size: 11px; font-weight: bold; }
-.splash-btns { position: absolute; left: 12px; bottom: 14px; width: 204px; display: flex; flex-direction: column; gap: 4px; }
+.splash-photo-panel {
+  background: #c0c0c0;
+  padding: 6px;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  width: 344px;
+  flex-shrink: 0;
+  display: flex;
+}
+.splash-photo-panel img {
+  width: 328px;
+  height: 394px;
+  object-fit: cover;
+  display: block;
+}
+.splash-credits {
+  width: 328px;
+  height: 394px;
+  background: #000;
+  color: #c0c0c0;
+  font-family: "Times New Roman", serif;
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 12px;
+  overflow-y: auto;
+  text-align: center;
+}
+.splash-right {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 2px 0;
+  min-width: 210px;
+}
+.splash-title h1 {
+  margin: 0;
+  font-family: "Times New Roman", serif;
+  font-size: 38px;
+  color: #5588ff;
+  text-decoration: underline;
+  text-shadow: 2px 2px 0 #000030;
+}
+.splash-title p {
+  margin: 2px 0;
+  font-family: "Times New Roman", serif;
+  font-size: 13px;
+  font-weight: bold;
+  color: #00ffff;
+}
+.splash-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 12px;
+}
+.splash-btns .win-btn {
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+/* Computer Player Log Dialog (TFRMCOMPUTER.dfm) */
+.ai-wrap {
+  background: #808080;
+  padding: 8px;
+  width: 500px;
+  max-width: 92vw;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #c0c0c0;
+  padding: 6px 10px;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  font-family: "Times New Roman", serif;
+  font-size: 18px;
+  font-weight: bold;
+  color: #000080;
+}
+.ai-head img { width: 31px; height: 19px; image-rendering: pixelated; }
+.ai-memo {
+  background: #c0c0c0;
+  color: #000;
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.42;
+  padding: 8px;
+  height: 210px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+}
+.ai-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  color: #000;
+}
+
+/* Production Dialog (ww6.jpg & TFRMPRODUCTION.dfm) */
+.prod-wrap {
+  background: #804000;
+  padding: 12px;
+  width: 616px;
+  max-width: 94vw;
+  color: #000;
+}
+.prod-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.prod-header img { width: 31px; height: 19px; image-rendering: pixelated; border: 1px solid #000; }
+.prod-header-name {
+  font-family: "Times New Roman", serif;
+  font-size: 22px;
+  font-weight: bold;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #000;
+}
+.prod-body {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.prod-h {
+  font-family: "Times New Roman", serif;
+  font-size: 16px;
+  font-weight: bold;
+  margin-bottom: 8px;
+  color: #000;
+}
+.prod-grid {
+  display: grid;
+  grid-template-columns: 1fr 62px;
+  gap: 5px 8px;
+  align-items: center;
+  font-weight: bold;
+  font-size: 11px;
+}
+.prod-val {
+  text-align: right;
+  background: #c0c0c0;
+  padding: 2px 6px;
+  border-top: 2px solid #404040;
+  border-left: 2px solid #404040;
+  border-right: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  color: #000080;
+}
+.prod-val.bad { color: #800000; }
+.prod-sep { grid-column: 1 / -1; height: 2px; background: #fff; border-top: 1px solid #404040; margin: 2px 0; }
+.prod-commit {
+  margin-top: 14px;
+  background: #808080;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid #fff;
+  border-left: 1px solid #fff;
+  border-right: 1px solid #000;
+  border-bottom: 1px solid #000;
+  font-weight: bold;
+}
+.prod-chart-box {
+  background: #c0c0c0;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  padding: 4px;
+}
+.prod-chart-box canvas { display: block; width: 100%; height: 248px; }
+.prod-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+/* Scores Dialog (TFRMSCORES.dfm) */
+.sc-wrap {
+  background: #800080;
+  padding: 10px;
+  width: 620px;
+  max-width: 94vw;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sc-topbar {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.sc-panel-title {
+  flex: 1;
+  background: #c0c0c0;
+  padding: 3px 10px;
+  font-family: "Times New Roman", serif;
+  font-size: 16px;
+  text-align: center;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+.sc-radios {
+  background: #c0c0c0;
+  padding: 3px 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: bold;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+.sc-chart-card {
+  background: #c0c0c0;
+  padding: 4px;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+}
+.sc-chart-card canvas { display: block; width: 100%; }
+.sc-bottom {
+  display: grid;
+  grid-template-columns: 1fr 228px;
+  gap: 8px;
+  align-items: start;
+}
+.sc-summary-box {
+  background: #c0c0c0;
+  padding: 4px 8px;
+  font-family: "Times New Roman", serif;
+  font-size: 15px;
+  font-weight: bold;
+  text-align: center;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  margin-bottom: 6px;
+}
 
 /* Build Forces Dialog matching ww15.jpg! */
 .bf-grid {
@@ -564,6 +854,10 @@ html, body {
 .prod-val { text-align: right; background: #d8d8d8; padding: 2px 6px; border: 1px inset #808080; color: var(--navy); }
 .prod-val.bad { color: var(--maroon); }
 .ng-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.ng-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; font-weight: bold; }
+.ng-slider-row { display: grid; grid-template-columns: 82px 1fr 38px; gap: 6px; align-items: center; margin-bottom: 4px; }
+.ng-slider-row input[type="range"] { width: 100%; }
+.ng-slider-val { color: var(--navy); text-align: right; }
 .ng-side { border: 1px solid #808080; padding: 6px; }
 .ng-side h3 { margin: 0 0 6px; text-align: center; padding: 2px; color: #fff; font-size: 12px; }
 .ng-side.allies h3 { background: var(--navy); }
