@@ -131,16 +131,16 @@ html, body {
 .tb-row { display: flex; align-items: center; gap: 1px; }
 .tb-btn {
   padding: 1px;
-  width: 30px;
-  height: 26px;
+  width: 36px;
+  height: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  font-size: 11px;
 }
 .tb-btn img {
-  width: 24px;
-  height: 22px;
+  width: 30px;
+  height: 30px;
   image-rendering: pixelated;
   display: block;
 }
@@ -154,20 +154,20 @@ html, body {
   font-size: 9px;
 }
 .tb-btn.big {
-  width: 38px;
-  height: 52px;
-  font-size: 16px;
+  width: 50px;
+  height: 73px;
+  font-size: 22px;
   font-family: "Times New Roman", serif;
   color: var(--navy);
 }
 .tb-btn.big img {
-  width: 30px;
-  height: 30px;
+  width: 38px;
+  height: 38px;
 }
 
 /* Mini World Map inside toolbar */
 #minimap-wrap {
-  width: 108px; height: 52px;
+  width: 140px; height: 73px;
   background: #000080;
   border-top: 1px solid var(--shadow); border-left: 1px solid var(--shadow);
   border-right: 1px solid var(--light); border-bottom: 1px solid var(--light);
@@ -460,7 +460,7 @@ html, body {
 
 /* Toast */
 #toast {
-  position: fixed; top: 84px; left: 50%; transform: translateX(-50%);
+  position: fixed; top: 112px; left: 50%; transform: translateX(-50%);
   background: #ffffe0; border: 2px solid #000;
   box-shadow: 2px 2px 0 rgba(0,0,0,0.4);
   padding: 5px 12px; font-weight: bold; font-size: 12px;
