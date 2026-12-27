@@ -609,12 +609,21 @@
 
   // --- Special Actions ---
   function doShoreBombard(src, dst) {
-    if (src.kind !== 'sea' || dst.kind !== 'land' || !src.adjacent.includes(dst.code)) return;
+    if (!src || src.kind !== 'sea') {
+      showToast('Select a sea zone containing your Battleships first.');
+      actionMode = null; renderAll(); return;
+    }
+    if (!dst || dst.kind !== 'land' || !src.adjacent.includes(dst.code)) {
+      showToast('Click an adjacent gold-highlighted enemy land zone to bombard (bombard cancelled).');
+      actionMode = null;
+      if (dst) selectedCode = dst.code;
+      renderAll(); return;
+    }
     const natId = curNationId();
     const btls = src.units.filter(u => u.nation === natId && u.code === 'BTL' && !u.bombed && u.count > 0);
     if (!btls.length) { showToast('No ready Battleships in this sea zone.'); actionMode = null; renderAll(); return; }
     const enemyLand = dst.units.filter(u => isHostile(natId, u.nation) && UNITS[u.code].cls === 'land' && u.count > 0);
-    if (!enemyLand.length) { showToast('No enemy land units in target zone.'); actionMode = null; renderAll(); return; }
+    if (!enemyLand.length) { showToast(`${dst.name} has no enemy land units to bombard.`); actionMode = null; renderAll(); return; }
 
     btls.forEach(u => u.bombed = true);
     const totalBtl = btls.reduce((a, u) => a + u.count, 0);
@@ -1921,8 +1930,19 @@
     document.getElementById('btn-bomb').onclick = doStrategicBomb;
     document.getElementById('btn-abomb').onclick = doAtomicBomb;
     document.getElementById('btn-bombard').onclick = () => {
-      actionMode = actionMode === 'bombard' ? null : 'bombard';
-      setMsg(actionMode ? 'Click a highlighted adjacent enemy land zone to Shore Bombard!' : 'Cancelled.');
+      if (actionMode === 'bombard') { actionMode = null; setMsg('Cancelled.'); renderAll(); return; }
+      const src = tileByCode[selectedCode];
+      const nid = curNationId();
+      if (!src || src.kind !== 'sea') { showToast('Select a sea zone containing your Battleships first.'); return; }
+      const targets = src.adjacent
+        .map(c => tileByCode[c])
+        .filter(t => t && t.kind === 'land' && enemyUnitsOf(t, nid).some(u => UNITS[u.code].cls === 'land'));
+      if (!targets.length) {
+        showToast('No adjacent enemy land zone with enemy land units to bombard from ' + src.code + '.');
+        return;
+      }
+      actionMode = 'bombard';
+      setMsg(`Click a gold-highlighted enemy land zone (${targets.map(t => t.name).join(', ')}) to Shore Bombard!`);
       renderAll();
     };
     document.getElementById('btn-air-strike').onclick = () => {
