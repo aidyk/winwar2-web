@@ -936,24 +936,25 @@ html, body {
   border-bottom: 2px solid #808000;
 }
 .nt-frame {
-  background: #000080;
+  background: #0b190b;
   border: 2px inset #808080;
-  padding: 10px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: 170px;
+  min-height: 220px;
   cursor: pointer;
   text-align: center;
-  color: #00ffff;
+  color: #d8ffd8;
 }
 .nt-frame img {
   max-width: 100%;
-  width: 300px;
-  height: 150px;
-  image-rendering: pixelated;
+  max-height: 260px;
+  width: auto;
+  height: auto;
   display: block;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
 }
 .nt-detail-box {
   background: #f5f0dc;

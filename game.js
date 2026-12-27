@@ -887,6 +887,9 @@
     let showDetail = false;
     const el = document.createElement('div');
     el.className = 'nt-wrap';
+    const imgFile = ev.bmp
+      ? `assets/events/${ev.bmp.replace(/\.bmp$/i, '.jpg').toLowerCase()}`
+      : 'assets/newturn_default.png';
     const redraw = () => {
       const headline = (evObj?.prefix || '') + ev.text;
       el.innerHTML = `
@@ -894,13 +897,12 @@
         <div class="nt-frame" id="nt-frame" title="Click to toggle historical details">
           ${showDetail && ev.detail
             ? `<div class="nt-detail-box">${ev.detail.replace(/\n/g, '<br /><br />')}</div>`
-            : `<img src="assets/newturn_default.png" alt="Historical Image Placeholder" />
-               <div style="font-size:10px;color:#b8d8ff;margin-top:6px;">Missing optional pack <code>WWIIIMAG.ZIP</code> (<code>${ev.bmp || 'event'}</code>) · Click here for historical notes</div>`
+            : `<img src="${imgFile}" alt="${ev.bmp || 'Historical Event'}" onerror="this.onerror=null;this.src='assets/newturn_default.png';" />`
           }
         </div>
         <div class="nt-memo">${headline}</div>
         <div class="nt-foot">
-          <span>${showDetail ? 'Click box above to return to frame' : 'Click box above to read full historical background'}</span>
+          <span>${showDetail ? 'Click box above to return to photo' : 'Click photo to read full historical background'}</span>
           <button class="win-btn primary" id="nt-close" style="min-width:110px;">Close</button>
         </div>
       `;
