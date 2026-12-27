@@ -2732,6 +2732,7 @@
         d: 'btn-res-land',
         f: 'btn-res-air',
         g: 'btn-res-sea',
+        b: 'btn-build-units',
       };
       if (tbKeyMap[k]) {
         const b = document.getElementById(tbKeyMap[k]);
