@@ -1412,22 +1412,117 @@
     const nid = curNationId();
     if (!t) return;
     const mine = t.units.filter(u => u.nation === nid && u.count > 0);
-    const el = document.createElement('div');
-    el.innerHTML = `<div class="note-box">Toggle each unit stack between <strong>Active</strong> (moves) and <strong>Reserve</strong> (stays put, preserves its move points).</div>`;
+    if (!mine.length) return;
+
+    // Group units by (code, move, bombed) so partial splits adjust Active vs Reserve cleanly
+    const map = new Map();
     mine.forEach(u => {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:5px;';
-      row.innerHTML = `<img src="${spriteFor(nid, u.code)}" style="width:21px;height:21px;image-rendering:pixelated;" />
-        <span style="min-width:110px;">${UNITS[u.code].name} ×${u.count} <small>(mv ${u.move})</small></span>
-        <button class="win-btn">${u.active ? 'ACTIVE' : 'RESERVE'}</button>`;
-      row.querySelector('button').onclick = (e) => {
-        u.active = !u.active;
-        e.target.textContent = u.active ? 'ACTIVE' : 'RESERVE';
-        renderAll();
-      };
-      el.appendChild(row);
+      const key = `${u.code}|${u.move}|${u.bombed ? 1 : 0}`;
+      if (!map.has(key)) {
+        map.set(key, { key, code: u.code, move: u.move, bombed: !!u.bombed, activeCnt: 0, reserveCnt: 0 });
+      }
+      const g = map.get(key);
+      if (u.active) g.activeCnt += u.count;
+      else g.reserveCnt += u.count;
     });
-    openModal(`Actives & Reserves — ${t.name}`, el, [{ label: 'Close', primary: true, onClick: closeModal }]);
+    const orderIdx = c => UNIT_ORDER.indexOf(c);
+    const groups = Array.from(map.values()).sort((a, b) => orderIdx(a.code) - orderIdx(b.code) || b.move - a.move);
+    let selIdx = 0;
+
+    const el = document.createElement('div');
+    const redraw = () => {
+      const g = groups[selIdx];
+      const total = g.activeCnt + g.reserveCnt;
+      el.innerHTML = `
+        <div class="note-box" style="max-width:446px;">
+          Select a unit type below, then drag the slider (or click a row) to split how many stay <strong>Active</strong> (will move) vs <strong>Reserves</strong> (stay behind).
+        </div>
+        <div class="ar-grid">
+          <div>
+            <div style="font-weight:bold;margin-bottom:2px;">Active Units (will move):</div>
+            <div class="bevel-field ar-list" id="ar-act"></div>
+          </div>
+          <div>
+            <div style="font-weight:bold;margin-bottom:2px;">Reserves (stay put):</div>
+            <div class="bevel-field ar-list" id="ar-res"></div>
+          </div>
+        </div>
+        <div class="bevel-in ar-slider-wrap">
+          <div class="ar-slider-row">
+            <span style="min-width:110px;">${UNITS[g.code].name} (mv ${g.move}):</span>
+            <span id="ar-act-lbl" style="color:#006400;min-width:58px;">Act: ${g.activeCnt}</span>
+            <input type="range" id="ar-range" min="0" max="${total}" value="${g.reserveCnt}" />
+            <span id="ar-res-lbl" style="color:#444;min-width:58px;text-align:right;">Res: ${g.reserveCnt}</span>
+          </div>
+          <div class="ar-quick">
+            <div style="display:flex;gap:3px;">
+              <button class="win-btn" id="ar-all-act">All Active</button>
+              <button class="win-btn" id="ar-half">Half / Half</button>
+              <button class="win-btn" id="ar-all-res">All Reserve</button>
+            </div>
+            <div style="display:flex;gap:3px;">
+              <button class="win-btn" id="ar-m1" title="Move 1 to Active">← 1</button>
+              <button class="win-btn" id="ar-p1" title="Move 1 to Reserve">1 →</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const actBox = el.querySelector('#ar-act');
+      const resBox = el.querySelector('#ar-res');
+      groups.forEach((item, idx) => {
+        const mvTag = item.move !== UNITS[item.code].move ? ` <small>(mv ${item.move})</small>` : '';
+        const r1 = document.createElement('div');
+        r1.className = 'ar-row' + (idx === selIdx ? ' selected' : '');
+        r1.innerHTML = `<img src="${spriteFor(null, item.code, 'self')}" /><span>${UNITS[item.code].name}${mvTag}</span><span class="ar-cnt">${item.activeCnt}</span>`;
+        r1.onclick = () => { selIdx = idx; redraw(); };
+        actBox.appendChild(r1);
+
+        const r2 = document.createElement('div');
+        r2.className = 'ar-row' + (idx === selIdx ? ' selected' : '');
+        r2.innerHTML = `<img src="${spriteFor(null, item.code, sideOf(nid))}" /><span>${UNITS[item.code].name}${mvTag}</span><span class="ar-cnt">${item.reserveCnt}</span>`;
+        r2.onclick = () => { selIdx = idx; redraw(); };
+        resBox.appendChild(r2);
+      });
+
+      const rng = el.querySelector('#ar-range');
+      rng.oninput = () => {
+        g.reserveCnt = Number(rng.value);
+        g.activeCnt = total - g.reserveCnt;
+        el.querySelector('#ar-act-lbl').textContent = `Act: ${g.activeCnt}`;
+        el.querySelector('#ar-res-lbl').textContent = `Res: ${g.reserveCnt}`;
+        const actSpans = actBox.querySelectorAll('.ar-cnt');
+        const resSpans = resBox.querySelectorAll('.ar-cnt');
+        if (actSpans[selIdx]) actSpans[selIdx].textContent = g.activeCnt;
+        if (resSpans[selIdx]) resSpans[selIdx].textContent = g.reserveCnt;
+      };
+      el.querySelector('#ar-all-act').onclick = () => { g.activeCnt = total; g.reserveCnt = 0; redraw(); };
+      el.querySelector('#ar-all-res').onclick = () => { g.activeCnt = 0; g.reserveCnt = total; redraw(); };
+      el.querySelector('#ar-half').onclick = () => { g.activeCnt = Math.ceil(total / 2); g.reserveCnt = total - g.activeCnt; redraw(); };
+      el.querySelector('#ar-m1').onclick = () => { if (g.reserveCnt > 0) { g.reserveCnt--; g.activeCnt++; redraw(); } };
+      el.querySelector('#ar-p1').onclick = () => { if (g.activeCnt > 0) { g.activeCnt--; g.reserveCnt++; redraw(); } };
+    };
+
+    const applySplit = () => {
+      // Preserve other nations' units in this tile, replace current nation's units with split groups
+      t.units = t.units.filter(u => u.nation !== nid);
+      groups.forEach(g => {
+        if (g.activeCnt > 0) {
+          t.units.push({ uid: Math.random().toString(36).slice(2, 9), nation: nid, code: g.code, count: g.activeCnt, move: g.move, active: true, bombed: g.bombed });
+        }
+        if (g.reserveCnt > 0) {
+          t.units.push({ uid: Math.random().toString(36).slice(2, 9), nation: nid, code: g.code, count: g.reserveCnt, move: g.move, active: false, bombed: g.bombed });
+        }
+      });
+      closeModal();
+      renderAll();
+    };
+
+    redraw();
+    openModal(`Assign Active/Reserves — ${t.name}`, el, [
+      { label: 'Cancel', onClick: closeModal },
+      { label: 'OK', primary: true, onClick: applySplit },
+    ]);
   }
 
   function showUnitListModal(code) {

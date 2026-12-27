@@ -529,3 +529,48 @@ html, body {
 .ng-row img { width: 31px; height: 19px; image-rendering: pixelated; }
 .build-item { display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-bottom: 1px dotted #ccc; cursor: pointer; }
 .build-item:hover { background: #dde8ff; }
+
+/* Assign Active/Reserves Dialog (matches TFRMRESERVES.dfm) */
+.ar-grid {
+  display: grid;
+  grid-template-columns: 218px 218px;
+  gap: 10px;
+}
+.ar-list {
+  height: 224px;
+  overflow-y: auto;
+  padding: 1px;
+}
+.ar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px;
+  height: 24px;
+  cursor: pointer;
+}
+.ar-row:hover { background: #dde8ff; }
+.ar-row.selected { background: var(--shadow); color: #fff; }
+.ar-row img { width: 21px; height: 21px; image-rendering: pixelated; }
+.ar-row .ar-cnt { margin-left: auto; font-weight: bold; min-width: 24px; text-align: right; }
+.ar-slider-wrap {
+  margin-top: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ar-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: bold;
+}
+.ar-slider-row input[type="range"] { flex: 1; }
+.ar-quick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+}
