@@ -1727,6 +1727,24 @@
 
     const sc = document.getElementById('map-scroll');
     sc.addEventListener('dragstart', (e) => e.preventDefault());
+    sc.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = sc.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const prevZoom = zoom;
+      const wx = (sc.scrollLeft + mx) / prevZoom;
+      const wy = (sc.scrollTop + my) / prevZoom;
+      // Smooth proportional zoom supporting both mouse wheel & trackpad pinch
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      const factor = Math.exp(-delta * (e.ctrlKey ? 0.008 : 0.0018));
+      const nextZoom = Math.max(0.3, Math.min(1.5, prevZoom * factor));
+      if (Math.abs(nextZoom - prevZoom) < 0.001) return;
+      setZoom(nextZoom);
+      sc.scrollLeft = Math.max(0, wx * nextZoom - mx);
+      sc.scrollTop = Math.max(0, wy * nextZoom - my);
+      renderMinimap();
+    }, { passive: false });
     sc.addEventListener('mousedown', (e) => {
       if (!state.options.dragScroll || e.button !== 0) return;
       e.preventDefault();
