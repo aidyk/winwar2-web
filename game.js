@@ -1691,7 +1691,28 @@
                   • 3.04 (8/1/95): Fixed Solomon Island bug.<br />
                   • 3.05 (8/4/95): Added Auto-Close on computer player screen.<br />
                   • 3.06 (8/9/95): Fixed computer landing air units.<br />
-                  • 3.07 (9/23/95): Windows 95 interface enhancements.
+                  • 3.07 (9/23/95): Windows 95 interface enhancements.<br /><br />
+                  <strong style="color:#ffff80;">• 3.10 (Web Port) — Patch Notes vs. 3.07:</strong><br />
+                  <em>Platform &amp; Media:</em><br />
+                  - Standalone HTML5/CSS/JS port (no EXE/DLLs/installer); browser Save/Load + JSON Export/Import.<br />
+                  - Original <code>FINGAL.MID</code> rendered to looping MP3 + all 9 original WAV SFX.<br />
+                  - Replaced missing <code>WWIIIMAG.ZIP</code> Lite placeholder with 25 Wikimedia Commons archival WWII photos (click photo to toggle historical essay).<br /><br />
+                  <em>Controls &amp; UI Upgrades:</em><br />
+                  - Mapped <code>QWERT</code> / <code>ASDFG</code> 1-to-1 onto the 2×5 Active/Reserve toolbar grid.<br />
+                  - <code>Esc</code> closes modals or clears selection; <code>Enter</code> confirms; <code>A</code>/<code>R</code> in Build Forces build Active/Reserves.<br />
+                  - Added drag-map-to-scroll (default on), mouse-wheel/pinch zoom (<code>0.3×–1.5×</code>), clickable Mini World Map, and <code>◄</code>/<code>►</code> world-wrap edge arrows.<br />
+                  - Added dedicated Shore Bombardment toolbar button with gold target highlight.<br />
+                  - Moved land <code>M:X</code> badge inline next to zone value box; isolated sea stacking so sea counts never bleed over islands.<br /><br />
+                  <em>Gameplay Changes &amp; Fixes:</em><br />
+                  - Activate buttons/shortcuts (<code>W/E/R/T</code>) auto-exclude <code>M:0</code> units (left in Reserve) so ready stacks stay movable.<br />
+                  - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
+                  - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
+                  - Air Strike &amp; Kamikaze stay strictly same-cell, and require &amp; spend <code>1</code> move point (prevents infinite strikes per turn).<br />
+                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code>, <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, atomic turn-start roll + Event <code>C</code>.<br /><br />
+                  <em>Approximations &amp; Not Yet Ported:</em><br />
+                  - Heuristic AI + <code>rules.txt</code> weights + Randomness slider replace <code>neurowin.dll</code> (no amphibious, bombing, shore bombard, atomic, or grant AI yet).<br />
+                  - Approximate constants: move cost <code>floor(units/12)</code>, AA <code>min(45, aa*6)%</code>, bombard <code>72%/BTL</code>, bombing <code>1.8–3.4 RP/BOM</code>, blockade <code>1.5 RP/SUB</code>, atomic curve <code>12/(1+spent*0.85)</code>, A-bomb <code>-60%</code> value, commitment ramp <code>+12%/+6%</code>, amphibious cap <code>20</code> rounds.<br />
+                  - Not wired yet: minor events <code>4,5,6,9,A,B,F,G,H,I,K,N,P,Q</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
                 </div>
               </div>`
             : `<img src="assets/splash.png" alt="WinWar II 3.0" />`
@@ -1701,7 +1722,7 @@
           <div class="splash-title">
             <h1>WinWar II</h1>
             <p>© 1995 Silicon Commander Games</p>
-            <p style="font-size:11px;color:#b8d8ff;">Web Port · Fingal's Cave BGM</p>
+            <p style="font-size:11px;color:#b8d8ff;">v3.10 Web Port · Fingal's Cave BGM</p>
           </div>
           <div class="splash-btns">
             <button class="win-btn primary" id="sp-new">Begin a <u>N</u>ew Game</button>
