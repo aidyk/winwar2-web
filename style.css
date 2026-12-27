@@ -266,6 +266,7 @@ html, body {
 .z-name-tab.allies { background: #1e3aa8; color: #ffffff; }
 .z-name-tab.axis { background: #cc1414; color: #ffffff; }
 .z-name-tab.neutral { background: #767676; color: #ffffff; }
+.z-name-tab.self { background: #000000; color: #ffffff; }
 .z-val-box {
   background: #ffffff;
   color: #000000;

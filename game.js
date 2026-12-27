@@ -4,7 +4,7 @@
   const D = window.WW3_DATA;
   const UNITS = D.unitTypes;
   const UNIT_ORDER = ['INF', 'ARM', 'FTR', 'BOM', 'TRN', 'CAR', 'DES', 'SUB', 'BTL'];
-  const TURN_ORDER = D.turnOrder; // ['GER', 'RUS', 'FRA', 'IT', 'JAP', 'UK', 'USA']
+  const TURN_ORDER = D.turnOrder; // ['GER', 'FRA', 'IT', 'RUS', 'JAP', 'UK', 'USA'] (verified in winwar2.exe seg6:0x3079)
   const SAVE_KEY = 'winwar2_v3_web_save_v1';
 
   const SND = {};
@@ -61,12 +61,14 @@
     const mOn = !!state?.options.music;
     const sOn = !!state?.options.sound;
     const aOn = !!state?.options.autoScroll;
+    const rOn = !!state?.options.autoReserve;
     document.getElementById('chk-music').textContent = mOn ? '✓' : '';
     document.getElementById('chk-sound').textContent = sOn ? '✓' : '';
     document.getElementById('chk-drag').textContent = state?.options.dragScroll ? '✓' : '';
+    document.getElementById('chk-autoreserve').textContent = rOn ? '✓' : '';
     document.getElementById('chk-auto').textContent = aOn ? '✓' : '';
     const icAuto = document.getElementById('ic-auto');
-    if (icAuto) icAuto.src = aOn ? 'assets/imAutoOn.png' : 'assets/imAutoOff.png';
+    if (icAuto) icAuto.src = rOn ? 'assets/imAutoOn.png' : 'assets/imAutoOff.png';
     const icWav = document.getElementById('ic-wav');
     if (icWav) icWav.src = sOn ? 'assets/imWavOn.png' : 'assets/imWavOff.png';
     const icMusic = document.getElementById('ic-music');
@@ -82,6 +84,24 @@
     const ut = UNITS[code];
     return (ut.costBy && ut.costBy[nationId] !== undefined) ? ut.costBy[nationId] : ut.cost;
   }
+  function unitMove(nationId, code) {
+    let mv = UNITS[code].move;
+    if (state && nationId === 'GER') {
+      if (code === 'FTR' && state.gerFtrBonus) mv += 1;
+      if (code === 'BOM' && state.gerBomBonus) mv += 1;
+    }
+    return mv;
+  }
+  function unitAtk(nationId, code) {
+    let atk = UNITS[code].atk;
+    if (state && nationId === 'GER' && code === 'FTR' && state.gerFtrBonus) atk += 10;
+    return atk;
+  }
+  function unitDef(nationId, code) {
+    let def = UNITS[code].def;
+    if (state && nationId === 'GER' && code === 'FTR' && state.gerFtrBonus) def += 10;
+    return def;
+  }
 
   function makeInitialState(cfg) {
     const nations = {};
@@ -95,6 +115,7 @@
         commit: n.commit, // USA=0.4, RUS=0.6
         human: cfg?.humans ? !!cfg.humans[n.id] : (n.id === 'GER'),
         resources: 0,
+        turnStartResources: 0,
         grantedPending: 0,
         atomicProgress: 0,
         atomicTurns: 0,
@@ -132,6 +153,9 @@
       alliedProdMult: cfg?.alliedProd ?? 1.0,
       axisProdMult: cfg?.axisProd ?? 1.0,
       vichyFrance: false,
+      gerFtrBonus: false,
+      gerBomBonus: false,
+      ussrNoNeutrals: false,
       winner: null,
       nations,
       tiles,
@@ -141,6 +165,7 @@
         sound: state ? state.options.sound : true,
         dragScroll: true,
         autoScroll: true,
+        autoReserve: state ? !!state.options.autoReserve : false,
       },
       msg: 'New game started! Germany moves first.',
     };
@@ -160,6 +185,14 @@
     if (sideOf(n1) === 'neutral' || sideOf(n2) === 'neutral') return false;
     if (state.freeForAll) return true;
     return sideOf(n1) !== sideOf(n2);
+  }
+
+  // Verified in winwar2.exe seg1:0x02f9 (CanAttackNeutral)
+  function canAttackNeutral(natId) {
+    if (state.freeForAll) return true;
+    if (sideOf(natId) === 'axis') return true;
+    if (natId === 'RUS' && !state.ussrNoNeutrals) return true;
+    return false;
   }
 
   function axisScore() {
@@ -240,7 +273,7 @@
     state.tiles.forEach(t => {
       t.units.forEach(u => {
         if (u.nation === nid) {
-          u.move = UNITS[u.code].move;
+          u.move = unitMove(nid, u.code);
           u.active = true;
           u.bombed = false;
         }
@@ -252,6 +285,7 @@
     n.grantedPending = 0;
     const netProd = Math.round(gross);
     n.resources = Math.max(0, prev + netProd + granted);
+    n.turnStartResources = Math.round(n.resources);
     n.atomicSpentThisTurn = 0;
 
     n.prodHistory.push(Math.round(gross + bombRepair + blockaded));
@@ -370,9 +404,9 @@
     const defLosses = {};
     const notes = [];
 
-    function hitProb(attCode, defCode, isAttacker) {
+    function hitProb(attNatId, attCode, defNatId, defCode, isAttacker) {
       const uA = UNITS[attCode], uD = UNITS[defCode];
-      let val = isAttacker ? uA.atk : uD.def;
+      let val = isAttacker ? unitAtk(attNatId, attCode) : unitDef(defNatId, defCode);
       // Land attacking air: halved!
       if (isAttacker && uA.cls === 'land' && uD.cls === 'air') val *= 0.5;
       // Attacking submarines: halved!
@@ -387,7 +421,7 @@
       const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
       if (!tgs.length) return;
       const tgt = tgs[Math.floor(Math.random() * tgs.length)];
-      if (Math.random() * 100 < hitProb('SUB', tgt.code, true)) {
+      if (Math.random() * 100 < hitProb(a.nation, 'SUB', tgt.nation, tgt.code, true)) {
         tgt.dead = true;
         tgt.subKill = true;
         subKills++;
@@ -403,7 +437,7 @@
       if (!tgs.length) return;
       const tgt = tgs[Math.floor(Math.random() * tgs.length)];
       const bonus = opts.kamikaze ? 25 : 0;
-      if (Math.random() * 100 < Math.min(95, hitProb(a.code, tgt.code, true) + bonus)) {
+      if (Math.random() * 100 < Math.min(95, hitProb(a.nation, a.code, tgt.nation, tgt.code, true) + bonus)) {
         tgt.dead = true;
         defLosses[tgt.code] = (defLosses[tgt.code] || 0) + 1;
       }
@@ -419,7 +453,7 @@
       const tgs = aList.filter(a => !a.dead);
       if (!tgs.length) return;
       const tgt = tgs[Math.floor(Math.random() * tgs.length)];
-      if (Math.random() * 100 < hitProb(tgt.code, d.code, false)) {
+      if (Math.random() * 100 < hitProb(tgt.nation, tgt.code, d.nation, d.code, false)) {
         tgt.dead = true;
         attLosses[tgt.code] = (attLosses[tgt.code] || 0) + 1;
       }
@@ -492,40 +526,44 @@
     const chk = canMove(src, dst, moving, natId);
     if (!chk.ok) { showToast(chk.reason); return; }
 
-    // Neutral attack check
+    // Neutral attack check (verified in winwar2.exe seg1:0x02f9 & TFRMSPLASH.txt str[82])
     if (dst.kind === 'land' && sideOf(dst.nation) === 'neutral' && moving.some(u => UNITS[u.code].cls === 'land')) {
-      // Remove neutral units via combat vs neutral garrison
-      const neutralDef = neutralUnitsOf(dst, natId);
-      if (neutralDef.length > 0) {
-        // Flip neutrals briefly to hostile for this battle
-        neutralDef.forEach(u => u.nation = 'NEU');
+      if (!canAttackNeutral(natId)) {
         if (state.nations[natId].human) {
-          showConfirm('Attack Neutral Territory?', `Attack <strong>${dst.name}</strong> (Neutral garrison)?`, () => {
-            // Simple neutral battle
-            playSfx('blast');
-            const mCopy = detachMoving(src, moving);
-            // Resolve vs neutral
-            const aPow = mCopy.reduce((a, u) => a + u.count * UNITS[u.code].atk, 0);
-            const dPow = neutralDef.reduce((a, u) => a + u.count * UNITS[u.code].def, 0);
-            if (aPow >= dPow * 0.7) {
-              // Lose proportional attackers, capture!
-              let lossRatio = Math.min(0.6, dPow / Math.max(1, aPow * 2));
-              mCopy.forEach(u => u.count = Math.max(1, Math.round(u.count * (1 - lossRatio))));
-              dst.units = dst.units.filter(u => sideOf(u.nation) !== 'neutral');
-              mCopy.forEach(u => { u.move = Math.max(0, u.move - 1); mergeUnit(dst, u); });
-              dst.nation = natId;
-              playSfx('conquer');
-              selectedCode = dst.code;
-              setMsg(`Captured neutral ${dst.name}!`);
-            } else {
-              mCopy.forEach(u => { u.count = Math.floor(u.count * 0.6); u.move = Math.max(0, u.move - 1); mergeUnit(src, u); });
-              setMsg(`Assault on neutral ${dst.name} was repulsed.`);
-            }
-            cleanupTile(src); cleanupTile(dst);
-            renderAll();
-          });
-          return;
+          showToast('Your Nation does not support attacks on neutral powers.', 3200);
+          setMsg('Your Nation does not support attacks on neutral powers.');
         }
+        return;
+      }
+      const neutralDef = neutralUnitsOf(dst, natId);
+      const resolveNeutralAttack = () => {
+        playSfx('blast');
+        const mCopy = detachMoving(src, moving);
+        const aPow = mCopy.reduce((a, u) => a + u.count * unitAtk(natId, u.code), 0);
+        const dPow = neutralDef.reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
+        if (aPow >= dPow * 0.7) {
+          const lossRatio = Math.min(0.6, dPow / Math.max(1, aPow * 2));
+          mCopy.forEach(u => u.count = Math.max(1, Math.round(u.count * (1 - lossRatio))));
+          dst.units = dst.units.filter(u => sideOf(u.nation) !== 'neutral');
+          mCopy.forEach(u => { u.move = Math.max(0, u.move - 1); mergeUnit(dst, u); });
+          dst.nation = natId;
+          playSfx('conquer');
+          selectedCode = dst.code;
+          setMsg(`Captured neutral ${dst.name}!`);
+        } else {
+          mCopy.forEach(u => { u.count = Math.floor(u.count * 0.6); u.move = Math.max(0, u.move - 1); mergeUnit(src, u); });
+          setMsg(`Assault on neutral ${dst.name} was repulsed.`);
+        }
+        cleanupTile(src); cleanupTile(dst);
+        renderAll();
+      };
+      if (neutralDef.length > 0) {
+        if (state.nations[natId].human) {
+          showConfirm('Attack Neutral Territory?', `Attack <strong>${dst.name}</strong> (Neutral garrison)?`, resolveNeutralAttack);
+        } else {
+          resolveNeutralAttack();
+        }
+        return;
       }
     }
 
@@ -565,6 +603,9 @@
       if (aaLost) res.notes.unshift(`AA fire shot down ${aaLost} air unit(s)!`);
 
       if (res.defDestroyed && !res.attDestroyed) {
+        if (state.options.autoReserve && state.nations[natId].human) {
+          dst.units.forEach(u => { if (u.nation === natId) u.active = false; });
+        }
         movingArr.filter(u => u.count > 0).forEach(u => {
           u.move = Math.max(0, u.move - 1);
           mergeUnit(dst, u);
@@ -587,6 +628,10 @@
     }
 
     // Peaceful move (or air flyover)
+    // Verified in winwar2.exe (imAuto = Place Units in Destination Zone into Reserve when Moving)
+    if (state.options.autoReserve && state.nations[natId].human) {
+      dst.units.forEach(u => { if (u.nation === natId) u.active = false; });
+    }
     movingArr.filter(u => u.count > 0).forEach(u => {
       u.move = Math.max(0, u.move - 1);
       mergeUnit(dst, u);
@@ -676,16 +721,19 @@
     n.atomicSpentThisTurn++;
     const gain = 12 / (1 + n.atomicSpentThisTurn * 0.85);
     n.atomicProgress += gain;
-    if (n.atomicProgress >= 100) {
-      n.hasAtomBomb = true;
-      playSfx('ding');
-      showToast(`${n.name} unlocked the ATOMIC BOMB!`, 4000);
-      setMsg(`${n.name} has mastered atomic weapons!`);
-    } else {
-      playSfx('goodmov');
-      setMsg(`Atomic Research: ${Math.min(99, Math.round(n.atomicProgress))}% complete.`);
-    }
+    playSfx('goodmov');
+    setMsg(`Atomic Research: ${Math.min(99, Math.round(n.atomicProgress))}% progress (breakthrough checked at turn start).`);
     renderBar();
+  }
+
+  // Verified in winwar2.exe seg3:0x1150..0x1205 (atomic breakthrough rolled inside frmNewTurn)
+  function checkAtomicUnlock(nid) {
+    const n = state.nations[nid];
+    if (!n || n.hasAtomBomb) return;
+    if (n.atomicProgress >= 10 && Math.random() * 100 < n.atomicProgress) {
+      n.hasAtomBomb = true;
+      state.pendingEvent = { id: 'C', prefix: n.name };
+    }
   }
 
   function doAtomicBomb() {
@@ -820,8 +868,8 @@
       else if (pick === 'L') state.nations.GER.resources += 30;
       else if (pick === 'M') state.nations.FRA.resources += 30;
       else if (pick === 'O') state.nations.RUS.resources += 40;
-      else if (pick === 'D') { UNITS.FTR.move = 5; }
-      else if (pick === 'E') { UNITS.BOM.move = 7; }
+      else if (pick === 'D') state.gerFtrBonus = true;
+      else if (pick === 'E') state.gerBomBonus = true;
       state.pendingEvent = { id: pick, prefix: '' };
     }
   }
@@ -870,6 +918,7 @@
     }
     const nid = curNationId();
     runProduction(nid);
+    checkAtomicUnlock(nid);
     const n = curNation();
     actionMode = null;
 
@@ -941,7 +990,7 @@
       src.adjacent.forEach(ac => {
         const dst = tileByCode[ac];
         if (!dst || dst.kind !== 'land') return;
-        if (sideOf(dst.nation) === 'neutral' && dst.value < 2) return;
+        if (sideOf(dst.nation) === 'neutral' && (!canAttackNeutral(nid) || dst.value < 2)) return;
         const rw = aiRuleWeight(nid, dst.name);
         let w = dst.value * 12;
         if (isHostile(nid, dst.nation)) {
@@ -1094,8 +1143,10 @@
         if (actionMode === 'bombard' && t.kind === 'land' && enemyUnitsOf(t, nid).some(u => UNITS[u.code].cls === 'land')) {
           el.classList.add('adj-bombard');
         } else if (selActive.length > 0 && canMove(sel, t, selActive, nid).ok) {
-          if (enemyUnitsOf(t, nid).length > 0 || (t.kind === 'land' && sideOf(t.nation) === 'neutral')) {
+          if (enemyUnitsOf(t, nid).length > 0) {
             el.classList.add('adj-attack');
+          } else if (t.kind === 'land' && sideOf(t.nation) === 'neutral') {
+            if (canAttackNeutral(nid)) el.classList.add('adj-attack');
           } else {
             el.classList.add('adj-move');
           }
@@ -1116,9 +1167,10 @@
 
       let html = '';
       if (t.kind === 'land') {
-        const sd = sideOf(t.nation);
+        // Verified in winwar2.exe seg2:0x2aee (current player's own zones paint black)
+        const tabCls = t.nation === nid ? 'self' : sideOf(t.nation);
         const mvInline = (selfList.length && minMv !== null) ? `<span class="z-mv-inline">M:${minMv}</span>` : '';
-        html += `<div class="z-top"><span class="z-name-tab ${sd}">${t.capital ? '★ ' : ''}${t.name}</span><span style="display:flex;gap:1px;flex-shrink:0;">${mvInline}<span class="z-val-box">${t.value}</span></span></div>`;
+        html += `<div class="z-top"><span class="z-name-tab ${tabCls}">${t.capital ? '★ ' : ''}${t.name}</span><span style="display:flex;gap:1px;flex-shrink:0;">${mvInline}<span class="z-val-box">${t.value}</span></span></div>`;
       } else {
         html += `<div class="z-sea-tag">${t.code}</div>`;
       }
@@ -1191,7 +1243,9 @@
     document.getElementById('lbl-player').textContent = n.name;
     document.getElementById('lbl-player').style.color = n.side === 'axis' ? '#800000' : '#000080';
     document.getElementById('lbl-rp-num').textContent = Math.round(n.resources);
-    const pct = Math.min(100, Math.round(n.commit * 100));
+    // Verified in winwar2.exe seg6:0x28a7 (gauge = remaining % of start-of-turn resources)
+    const startRes = n.turnStartResources || (n.lastProd ? n.lastProd.total : n.resources);
+    const pct = startRes > 0 ? Math.max(0, Math.min(100, Math.round((n.resources / startRes) * 100))) : 0;
     const gf = document.getElementById('gauge-fill');
     gf.style.width = pct + '%';
     gf.style.background = n.side === 'axis' ? '#800000' : '#000080';
@@ -1472,9 +1526,9 @@
               <span>${u.name}</span>
             </div>
             <div class="bf-stats">
-              <span>Attack Strength:</span><span class="bf-stat-val">${u.atk}</span>
-              <span>Defense Strength:</span><span class="bf-stat-val">${u.def}</span>
-              <span>Movement Rate:</span><span class="bf-stat-val">${u.move}</span>
+              <span>Attack Strength:</span><span class="bf-stat-val">${unitAtk(n.id, selected)}</span>
+              <span>Defense Strength:</span><span class="bf-stat-val">${unitDef(n.id, selected)}</span>
+              <span>Movement Rate:</span><span class="bf-stat-val">${unitMove(n.id, selected)}</span>
               <span>Cost:</span><span class="bf-stat-val">${uCost}</span>
             </div>
             <div class="bf-desc">${UNIT_DESCS[selected]}${u.cls === 'sea' && !hasPort ? '<br /><strong>(Requires a Port!)</strong>' : ''}</div>
@@ -1589,7 +1643,7 @@
       const actBox = el.querySelector('#ar-act');
       const resBox = el.querySelector('#ar-res');
       groups.forEach((item, idx) => {
-        const mvTag = item.move !== UNITS[item.code].move ? ` <small>(mv ${item.move})</small>` : '';
+        const mvTag = item.move !== unitMove(nid, item.code) ? ` <small>(mv ${item.move})</small>` : '';
         const r1 = document.createElement('div');
         r1.className = 'ar-row' + (idx === selIdx ? ' selected' : '');
         r1.innerHTML = `<img src="${spriteFor(null, item.code, 'self')}" /><span>${UNITS[item.code].name}${mvTag}</span><span class="ar-cnt">${item.activeCnt}</span>`;
@@ -1807,6 +1861,7 @@
         else if (a === 'toggle-music') { state.options.music = !state.options.music; syncAudioUI(); }
         else if (a === 'toggle-sound') { state.options.sound = !state.options.sound; syncAudioUI(); }
         else if (a === 'toggle-drag') { state.options.dragScroll = !state.options.dragScroll; syncAudioUI(); }
+        else if (a === 'toggle-autoreserve') { state.options.autoReserve = !state.options.autoReserve; syncAudioUI(); setMsg(state.options.autoReserve ? 'Auto-Reserve at destination ON.' : 'Auto-Reserve at destination OFF.'); }
         else if (a === 'toggle-auto') { state.options.autoScroll = !state.options.autoScroll; syncAudioUI(); }
         else if (a === 'help-rules') showHelpModal();
         else if (a === 'help-about') showAboutModal();
@@ -1822,7 +1877,11 @@
 
     document.getElementById('btn-music').onclick = () => { state.options.music = !state.options.music; syncAudioUI(); };
     document.getElementById('btn-sound').onclick = () => { state.options.sound = !state.options.sound; syncAudioUI(); };
-    document.getElementById('btn-auto').onclick = () => { state.options.autoScroll = !state.options.autoScroll; syncAudioUI(); };
+    document.getElementById('btn-auto').onclick = () => {
+      state.options.autoReserve = !state.options.autoReserve;
+      syncAudioUI();
+      setMsg(state.options.autoReserve ? 'Auto-Reserve at destination ON.' : 'Auto-Reserve at destination OFF.');
+    };
     document.getElementById('btn-help').onclick = showHelpModal;
     document.getElementById('minimap-wrap').onclick = (e) => {
       const r = e.currentTarget.getBoundingClientRect();
@@ -1887,7 +1946,8 @@
     document.getElementById('btn-build-fac').onclick = () => {
       const t = tileByCode[selectedCode], n = curNation();
       if (!t || t.nation !== n.id || n.resources < 8) return;
-      n.resources -= 8; t.factories++; playSfx('goodmov'); setMsg(`Built Factory in ${t.name}.`); renderAll();
+      // Verified in winwar2.exe seg6:0x371c (new factory cannot produce until next turn)
+      n.resources -= 8; t.factories++; t.unitsBuilt++; playSfx('goodmov'); setMsg(`Built Factory in ${t.name} (operational next turn).`); renderAll();
     };
     document.getElementById('btn-build-aa').onclick = () => {
       const t = tileByCode[selectedCode], n = curNation();
@@ -1977,6 +2037,15 @@
         if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') {
           const okBtn = document.querySelector('#modal-footer .win-btn.primary') || document.querySelector('#modal-body .win-btn.primary');
           if (okBtn) okBtn.click();
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
+          const mk = e.key.toLowerCase();
+          if (mk === 'a') {
+            const bfAct = document.getElementById('bf-act');
+            if (bfAct) { e.preventDefault(); bfAct.click(); }
+          } else if (mk === 'r') {
+            const bfRes = document.getElementById('bf-res');
+            if (bfRes) { e.preventDefault(); bfRes.click(); }
+          }
         }
         return;
       }
