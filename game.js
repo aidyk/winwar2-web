@@ -1824,7 +1824,18 @@
     document.getElementById('btn-end-turn').onclick = endTurn;
     document.getElementById('modal-close-x').onclick = closeModal;
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { actionMode = null; closeModal(); renderAll(); return; }
+      if (e.key === 'Escape') {
+        const modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
+        if (modalOpen) {
+          closeModal();
+        } else {
+          actionMode = null;
+          selectedCode = null;
+          setMsg('Selection cleared.');
+          renderAll();
+        }
+        return;
+      }
       const modalOpen = !document.getElementById('modal-backdrop').classList.contains('hidden');
       if (modalOpen) {
         if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') {
