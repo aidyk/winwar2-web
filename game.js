@@ -1533,13 +1533,28 @@
     document.getElementById('btn-bomb').disabled = !(sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
     document.getElementById('btn-bombard').disabled = !(sel && sel.kind === 'sea' && sel.units.some(u => u.nation === n.id && u.code === 'BTL' && !u.bombed));
     document.getElementById('btn-bombard').classList.toggle('active-mode', actionMode === 'bombard');
-    document.getElementById('btn-air-strike').disabled = !(sel && act.length && act.every(u => UNITS[u.code].cls === 'air'));
-    document.getElementById('btn-air-strike').classList.toggle('active-mode', actionMode === 'airstrike');
+    document.getElementById('btn-air-strike').disabled = !(
+      sel &&
+      act.length > 0 &&
+      act.every(u => UNITS[u.code].cls === 'air') &&
+      enemyUnitsOf(sel, n.id).length > 0 &&
+      minMove(act) >= 1 &&
+      !aiBusy
+    );
+    document.getElementById('btn-air-strike').classList.remove('active-mode');
     document.getElementById('btn-abomb').disabled = !(n.hasAtomBomb && sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
     document.getElementById('btn-atom-res').disabled = n.hasAtomBomb || n.resources < 2 || aiBusy;
     document.getElementById('btn-atom-res').title = n.hasAtomBomb ? 'Atomic Bomb READY!' : `Atomic Research (2 RP · ${Math.round(n.atomicProgress)}%)`;
-    document.getElementById('btn-kamikaze').disabled = !(n.id === 'JAP' && state.turn >= 4 && sel && act.some(u => u.code === 'FTR'));
-    document.getElementById('btn-kamikaze').classList.toggle('active-mode', actionMode === 'kamikaze');
+    document.getElementById('btn-kamikaze').disabled = !(
+      n.id === 'JAP' &&
+      state.turn >= 4 &&
+      sel &&
+      sel.kind === 'sea' &&
+      enemyUnitsOf(sel, n.id).length > 0 &&
+      act.some(u => u.code === 'FTR' && u.move >= 1) &&
+      !aiBusy
+    );
+    document.getElementById('btn-kamikaze').classList.remove('active-mode');
     document.getElementById('btn-end-turn').disabled = aiBusy || !!state.winner;
     syncAudioUI();
   }
@@ -1576,7 +1591,7 @@
       if (actionMode === 'bombard') { doShoreBombard(src, dst); return; }
       const act = unitsOf(src, nid, true);
       if (act.length > 0 && src.adjacent.includes(code) && canMove(src, dst, act, nid).ok) {
-        executeMove(selectedCode, code, { airStrike: actionMode === 'airstrike', kamikaze: actionMode === 'kamikaze' });
+        executeMove(selectedCode, code);
         return;
       }
     }
@@ -2541,27 +2556,16 @@
       setMsg(`Click a gold-highlighted enemy land zone (${targets.map(t => t.name).join(', ')}) to Shore Bombard!`);
       renderAll();
     };
+    // Verified in winwar2.exe seg6:0x227a & seg6:0x3586: Air Strike & Kamikaze only fire IN THE SAME CELL
     document.getElementById('btn-air-strike').onclick = () => {
       const sel = tileByCode[selectedCode];
-      const nid = curNationId();
-      if (sel && enemyUnitsOf(sel, nid).length > 0 && unitsOf(sel, nid, true).every(u => UNITS[u.code].cls === 'air')) {
-        executeAirStrikeInPlace(sel, { kamikaze: false });
-        return;
-      }
-      actionMode = actionMode === 'airstrike' ? null : 'airstrike';
-      setMsg(actionMode ? 'Click a highlighted enemy zone to launch Air Strike!' : 'Cancelled.');
-      renderAll();
+      if (!sel) return;
+      executeAirStrikeInPlace(sel, { kamikaze: false });
     };
     document.getElementById('btn-kamikaze').onclick = () => {
       const sel = tileByCode[selectedCode];
-      const nid = curNationId();
-      if (sel && sel.kind === 'sea' && enemyUnitsOf(sel, nid).length > 0 && unitsOf(sel, nid, true).some(u => u.code === 'FTR')) {
-        executeAirStrikeInPlace(sel, { kamikaze: true });
-        return;
-      }
-      actionMode = actionMode === 'kamikaze' ? null : 'kamikaze';
-      setMsg(actionMode ? 'Click an enemy fleet to launch Kamikaze attack!' : 'Cancelled.');
-      renderAll();
+      if (!sel) return;
+      executeAirStrikeInPlace(sel, { kamikaze: true });
     };
     document.getElementById('btn-prod').onclick = () => showProductionModal(curNationId());
     document.getElementById('btn-scores').onclick = showScoresModal;
