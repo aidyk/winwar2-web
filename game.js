@@ -725,6 +725,30 @@
   }
 
   // --- Special Actions ---
+  // Verified in winwar2.exe seg6:0x3586 (pbAirStrikeClick): strikes enemy units in the CURRENT zone immediately!
+  function executeAirStrikeInPlace(tile, opts = {}) {
+    const nid = curNationId();
+    const act = unitsOf(tile, nid, true).filter(u => UNITS[u.code].cls === 'air' && (!opts.kamikaze || u.code === 'FTR'));
+    if (!act.length) { showToast('No active air units selected in this zone.'); return; }
+    if (enemyUnitsOf(tile, nid).length === 0) { showToast('No enemy units in this zone to strike.'); return; }
+    if (minMove(act) < 1) { showToast('Not enough movement points for Air Strike.'); return; }
+
+    const movingArr = detachMoving(tile, act);
+    playSfx(opts.kamikaze ? 'explosio' : 'blast');
+    const res = resolveBattle(nid, movingArr, tile, { kamikaze: !!opts.kamikaze });
+    movingArr.filter(u => u.count > 0).forEach(u => {
+      u.move = Math.max(0, u.move - 1);
+      mergeUnit(tile, u);
+    });
+    cleanupTile(tile);
+    const sunk = sinkExcessEmbarked(tile);
+    if (sunk > 0) res.notes.push(`${sunk} embarked land unit(s) lost with sunk Transport(s)!`);
+    actionMode = null;
+    setMsg(`${opts.kamikaze ? 'Kamikaze' : 'Air Strike'} in ${tile.name} complete.`);
+    renderAll();
+    if (state.nations[nid].human) showCombatModal(res, tile.name, tile.name);
+  }
+
   function doShoreBombard(src, dst) {
     if (!src || src.kind !== 'sea') {
       showToast('Select a sea zone containing your Battleships first.');
@@ -2518,11 +2542,23 @@
       renderAll();
     };
     document.getElementById('btn-air-strike').onclick = () => {
+      const sel = tileByCode[selectedCode];
+      const nid = curNationId();
+      if (sel && enemyUnitsOf(sel, nid).length > 0 && unitsOf(sel, nid, true).every(u => UNITS[u.code].cls === 'air')) {
+        executeAirStrikeInPlace(sel, { kamikaze: false });
+        return;
+      }
       actionMode = actionMode === 'airstrike' ? null : 'airstrike';
       setMsg(actionMode ? 'Click a highlighted enemy zone to launch Air Strike!' : 'Cancelled.');
       renderAll();
     };
     document.getElementById('btn-kamikaze').onclick = () => {
+      const sel = tileByCode[selectedCode];
+      const nid = curNationId();
+      if (sel && sel.kind === 'sea' && enemyUnitsOf(sel, nid).length > 0 && unitsOf(sel, nid, true).some(u => u.code === 'FTR')) {
+        executeAirStrikeInPlace(sel, { kamikaze: true });
+        return;
+      }
       actionMode = actionMode === 'kamikaze' ? null : 'kamikaze';
       setMsg(actionMode ? 'Click an enemy fleet to launch Kamikaze attack!' : 'Cancelled.');
       renderAll();
