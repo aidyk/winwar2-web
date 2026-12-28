@@ -852,7 +852,38 @@ html, body {
 .ww-table th, .ww-table td { border: 1px solid #aaa; padding: 2px 6px; text-align: left; }
 .ww-table th { background: #d8d8d8; }
 .ww-table td.num, .ww-table th.num { text-align: right; }
+.ww-table td.ctr, .ww-table th.ctr { text-align: center; }
+.ww-table th.ai-hl { background: #000080; color: #ffffff; }
+.ww-table td.ai-hl { background: #e8efff; font-weight: bold; }
+.ww-table td.ai-yes { color: #006600; font-weight: bold; }
+.ww-table td.ai-no { color: #777777; }
 .note-box { background: #ffffe0; border: 1px solid #888; padding: 5px 7px; margin-bottom: 8px; line-height: 1.35; }
+.ww-tabs { display: flex; gap: 2px; border-bottom: 2px solid #808080; margin-bottom: 8px; }
+.ww-tab {
+  background: #b0b0b0; color: #222; font-family: inherit; font-size: 11px; font-weight: bold;
+  padding: 3px 10px; cursor: pointer;
+  border-top: 2px solid #dfdfdf; border-left: 2px solid #dfdfdf; border-right: 2px solid #404040; border-bottom: none;
+  margin-bottom: -2px;
+}
+.ww-tab.active {
+  background: var(--face); color: #000080;
+  border-top: 2px solid #fff; border-left: 2px solid #fff; border-right: 2px solid #404040;
+  border-bottom: 2px solid var(--face);
+  padding-bottom: 4px;
+}
+.ng-ai-info {
+  margin-top: 8px; padding: 6px;
+  background: #d8d8d8;
+  border-top: 2px solid #808080; border-left: 2px solid #808080;
+  border-right: 2px solid #fff; border-bottom: 2px solid #fff;
+}
+.ng-ai-info.hidden { display: none; }
+.kbd {
+  display: inline-block; background: #eee; color: #000;
+  border-top: 1px solid #fff; border-left: 1px solid #fff;
+  border-right: 1px solid #666; border-bottom: 1px solid #666;
+  padding: 0 4px; font-family: 'Courier New', monospace; font-size: 10px; font-weight: bold;
+}
 .prod-grid { display: grid; grid-template-columns: 1fr 70px; gap: 4px 12px; align-items: center; font-weight: bold; font-size: 12px; }
 .prod-val { text-align: right; background: #d8d8d8; padding: 2px 6px; border: 1px inset #808080; color: var(--navy); }
 .prod-val.bad { color: var(--maroon); }

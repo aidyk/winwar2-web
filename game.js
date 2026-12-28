@@ -2459,9 +2459,11 @@
             <option value="master">Master</option>
           </select>
         </label>
+        <button type="button" class="win-btn" id="ng-ai-help" title="Compare AI difficulty levels" style="padding:1px 6px;font-weight:bold;margin-left:-8px;">?</button>
         <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-ffa" /> Free For All Mode</label>
         <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-stealth" checked /> Stealth Submarines</label>
       </div>
+      <div id="ng-ai-info" class="ng-ai-info hidden"></div>
     `;
     ['USA','UK','RUS','FRA','GER','IT','JAP'].forEach(id => {
       const n = D.nations[id];
@@ -2482,6 +2484,19 @@
     bindRng('#ng-xr', '#ng-xr-v', 1);
     bindRng('#ng-ap', '#ng-ap-v', 2);
     bindRng('#ng-xp', '#ng-xp-v', 2);
+    const aiSel = el.querySelector('#ng-ai');
+    const aiInfo = el.querySelector('#ng-ai-info');
+    const renderNgAiInfo = () => {
+      aiInfo.innerHTML = buildAITableHTML(aiSel.value, true);
+    };
+    el.querySelector('#ng-ai-help').onclick = () => {
+      const willShow = aiInfo.classList.contains('hidden');
+      aiInfo.classList.toggle('hidden', !willShow);
+      if (willShow) renderNgAiInfo();
+    };
+    aiSel.onchange = () => {
+      if (!aiInfo.classList.contains('hidden')) renderNgAiInfo();
+    };
     openModal('New Game Options', el, [
       { label: 'Cancel', onClick: closeModal },
       { label: 'OK', primary: true, onClick: () => {
@@ -3077,20 +3092,108 @@
     drawCur();
   }
 
-  function showHelpModal() {
-    const rows = UNIT_ORDER.map(c => {
+  function buildAITableHTML(highlightKey, compact = false) {
+    const keys = ['easy', 'normal', 'hard', 'master'];
+    const thCls = k => `ctr${highlightKey === k ? ' ai-hl' : ''}`;
+    const tdCls = (k, extra = '') => `ctr${highlightKey === k ? ' ai-hl' : ''}${extra ? ' ' + extra : ''}`;
+    const boolCell = (k, v, yesText = 'Yes', noText = 'No') =>
+      `<td class="${tdCls(k, v ? 'ai-yes' : 'ai-no')}">${v ? yesText : noText}</td>`;
+    const rows = [
+      ['Land Attack Odds Threshold', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].landAtkRatio.toFixed(2)}×</td>`)],
+      ['Naval Attack Odds Threshold', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].navalRatio.toFixed(2)}×</td>`)],
+      ['Air Strike Odds Threshold', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].airRatio.toFixed(2)}×</td>`)],
+      ['Extra Decision Noise', ...keys.map(k => `<td class="${tdCls(k)}">+${AI_PROFILES[k].extraNoise}</td>`)],
+      ['Garrison Size Scale', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].garrisonScale.toFixed(2)}×</td>`)],
+      ['Build Infrastructure (Strips / Fac)', ...keys.map(k => boolCell(k, AI_PROFILES[k].buildInfra))],
+      ['Max Factories Built / Turn', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].maxFactories}</td>`)],
+      ['Build AA Guns on Threatened Hubs', ...keys.map(k => boolCell(k, AI_PROFILES[k].maxFactories >= 2))],
+      ['Armor (ARM) Build Roll Cap', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].label === 'Easy' ? '22%' : '50%'}</td>`)],
+      ['Neutral Target Min Value', ...keys.map(k => `<td class="${tdCls(k)}">${AI_PROFILES[k].neutralMinVal >= 99 ? 'Never' : '≥ ' + AI_PROFILES[k].neutralMinVal}</td>`)],
+      ['Rear-Line BFS Marching', ...keys.map(k => boolCell(k, AI_PROFILES[k].useRearMarch))],
+      ['Shore Bombardment (Battleships)', ...keys.map(k => boolCell(k, AI_PROFILES[k].useBombard))],
+      ['Strategic Bombing (Return to Base)', ...keys.map(k => boolCell(k, AI_PROFILES[k].useBomb))],
+      ['Transports &amp; Amphibious Assaults', ...keys.map(k => boolCell(k, AI_PROFILES[k].useTransports))],
+      ['Submarine Port Blockading', ...keys.map(k => boolCell(k, AI_PROFILES[k].useSubBlockade))],
+      ['Resource Grants to Allies', ...keys.map(k => boolCell(k, AI_PROFILES[k].useGrant))],
+      ['Japanese Kamikaze (Turn 4+)', ...keys.map(k => boolCell(k, AI_PROFILES[k].useKamikaze))],
+      ['Atomic Research &amp; A-Bombing', ...keys.map(k => boolCell(k, AI_PROFILES[k].useAtomic))],
+    ];
+    const header = keys.map(k => `<th class="${thCls(k)}">${AI_PROFILES[k].label}</th>`).join('');
+    const body = rows.map(([label, ...cells]) => `<tr><td>${label}</td>${cells.join('')}</tr>`).join('');
+    const note = compact
+      ? `<div style="font-size:10px;color:#222;margin-top:5px;line-height:1.3;"><strong>No AI cheating:</strong> All levels use the exact same RP, obey Air Strip/Carrier, port-occupancy, and neutral-attack rules, and cannot see hidden Stealth Submarines. Side <strong>Production</strong> (<code>0.25–3.00</code>) and <strong>Randomness</strong> (<code>0–20</code>, added as <code>×2</code> noise) sliders adjust handicaps separately.</div>`
+      : `<div class="note-box">
+          <strong>No AI Cheating:</strong> Every difficulty level uses the exact same RP income, obeys Air Strip (1/plane) &amp; Carrier (4 FTR) basing limits, port-occupancy build blocks, neutral-attack restrictions, and <strong>Stealth Submarines</strong> visibility rules.<br />
+          <strong>Side Sliders (New Game Options):</strong> <strong>Production</strong> (<code>0.25–3.00</code>) scales Allied/Axis RP income independently. <strong>Randomness</strong> (<code>0–20</code>) adds <code>×2</code> decision noise on top of the AI level's base noise.<br />
+          <strong>Odds Thresholds:</strong> Lower ratios mean more aggressive/calculated attacks (e.g. <code>0.78×</code> attacks whenever expected strength is near parity or better; <code>1.50×</code> waits for an overwhelming advantage).
+        </div>`;
+    return `${compact ? '' : note}<table class="ww-table"${compact ? ' style="font-size:10px;"' : ''}><tr><th>Behavior Factor</th>${header}</tr>${body}</table>${compact ? note : ''}`;
+  }
+
+  function showHelpModal(initialTab = 'rules') {
+    const validTabs = ['rules', 'ai', 'keys'];
+    let activeTab = validTabs.includes(initialTab) ? initialTab : 'rules';
+    const unitRows = UNIT_ORDER.map(c => {
       const u = UNITS[c];
       return `<tr><td><img src="assets/u_self_${c}.png" style="width:18px;height:18px;vertical-align:middle;margin-right:4px;" />${u.name}</td><td>${u.cls}</td><td class="num">${u.cost}</td><td class="num">${u.atk}</td><td class="num">${u.def}</td><td class="num">${u.move}</td></tr>`;
     }).join('');
-    openModal('WinWar II 3.0 — Rules & Unit Stats', `
-      <div class="note-box" style="max-width:460px;">
-        <strong>Victory:</strong> Axis wins at total zone value <strong>≥ 120</strong>; Allies win at <strong>≤ 40</strong>.<br />
-        <strong>Discounts:</strong> Germany gets Fighters (5), Bombers (10), Subs (5). Japan gets Transports (3).<br />
-        <strong>Buildings:</strong> Factory = 8 RP, AA Gun = 4 RP, Air Strip = 4 RP.<br />
-        <strong>Special:</strong> Subs strike first & halve attacker strength. Transports carry 2 INF / 1 ARM. Fighters need Airstrip or Carrier (4). Bombers need Airstrip. USA starts at 40% commitment, USSR at 60%.
-      </div>
-      <table class="ww-table"><tr><th>Unit</th><th>Class</th><th class="num">Cost</th><th class="num">Atk</th><th class="num">Def</th><th class="num">Move</th></tr>${rows}</table>`,
-      [{ label: 'Close', primary: true, onClick: closeModal }]);
+    const el = document.createElement('div');
+    el.style.width = '560px';
+    el.style.maxWidth = '90vw';
+    const render = () => {
+      let body = '';
+      if (activeTab === 'rules') {
+        body = `
+          <div class="note-box">
+            <strong>Victory:</strong> Axis wins at total original zone value <strong>≥ 120</strong>; Allies win at <strong>≤ 40</strong>.<br />
+            <strong>Turn Order (v3.07):</strong> Germany → France → Italy → USSR → Japan → UK → USA.<br />
+            <strong>Discounts:</strong> Germany: Fighters (5), Bombers (10), Subs (5). Japan: Transports (3).<br />
+            <strong>Buildings:</strong> Factory = 8 RP (unusable same turn), AA Gun = 4 RP, Air Strip = 4 RP.<br />
+            <strong>Air Basing:</strong> 1 Air Strip holds <strong>1 plane</strong> (<code>FTR</code>/<code>BOM</code>, shared with allies). 1 Carrier holds <strong>4 <code>FTR</code>s</strong> (own nation only; <strong>no Bombers</strong>). Unbased air units are lost at turn end.<br />
+            <strong>Transports &amp; Subs:</strong> Transports carry 2 <code>INF</code> or 1 <code>ARM</code> and auto-carry excess embarked land units when sailing (sunk excess is lost). Subs strike first and halve attacker strength (except <code>SUB</code> vs <code>SUB</code>). Optional <strong>Stealth Submarines</strong> hides enemy <code>SUB</code>s until battle.<br />
+            <strong>Combat Notes:</strong> Land vs Air attack/defense is halved and land prioritizes enemy land first. <strong>Air Strike</strong> &amp; <strong>Kamikaze</strong> (Japan Turn 4+, 2× atk) only target enemies in the <strong>same cell</strong> and spend 1 move point. Neutral attacks: Axis, FFA, and USSR (early); USA/UK/FRA cannot attack neutrals. Sea units cannot be built in a port occupied by enemy ships.<br />
+            <strong>Commitment:</strong> USA starts at 40% commitment, USSR at 60%.
+          </div>
+          <table class="ww-table"><tr><th>Unit</th><th>Class</th><th class="num">Cost</th><th class="num">Atk</th><th class="num">Def</th><th class="num">Move</th></tr>${unitRows}</table>
+        `;
+      } else if (activeTab === 'ai') {
+        const curKey = state?.aiLevel || 'normal';
+        body = `<div style="margin-bottom:6px;font-size:11px;">Current Game AI Strength: <strong>${(AI_PROFILES[curKey] || AI_PROFILES.normal).label}</strong> (highlighted below). Configure in <strong>Game → New Game...</strong></div>${buildAITableHTML(curKey, false)}`;
+      } else {
+        body = `
+          <div class="note-box">
+            <strong>Active / Reserve Toolbar Grid (Top-Left 2×5):</strong> Keys match button positions 1-to-1. Activate shortcuts (<code>W/E/R/T</code>) automatically skip units with <code>M:0</code> movement left.
+          </div>
+          <table class="ww-table">
+            <tr><th>Key / Input</th><th>Action</th></tr>
+            <tr><td><span class="kbd">Q</span></td><td>Open Assign Active / Reserves dialog (click a row in Active to add 1 from Reserve, or Reserve to add 1 from Active)</td></tr>
+            <tr><td><span class="kbd">W</span> / <span class="kbd">E</span> / <span class="kbd">R</span> / <span class="kbd">T</span></td><td>Activate All / Land / Air / Sea units (excludes <code>M:0</code>)</td></tr>
+            <tr><td><span class="kbd">A</span></td><td>Swap Active ↔ Reserve in selected zone</td></tr>
+            <tr><td><span class="kbd">S</span> / <span class="kbd">D</span> / <span class="kbd">F</span> / <span class="kbd">G</span></td><td>Reserve All / Land / Air / Sea units</td></tr>
+            <tr><td><span class="kbd">B</span></td><td>Open Build Forces dialog (<span class="kbd">A</span> / <span class="kbd">R</span> inside dialog builds Active / Reserve)</td></tr>
+            <tr><td><span class="kbd">Esc</span></td><td>Close top dialog, or cancel active mode / clear unit selection</td></tr>
+            <tr><td><span class="kbd">Enter</span></td><td>Confirm primary dialog button</td></tr>
+            <tr><td>Drag Map / Wheel</td><td>Drag to pan (seamless East-West Pacific wrap); scroll wheel or pinch to zoom (<code>0.3×–1.5×</code>)</td></tr>
+          </table>
+          <div style="margin-top:8px;font-size:10px;color:#333;line-height:1.4;">
+            <strong>Status Bar Toggle:</strong> The leftmost small icon next to sound toggles <strong>Auto-Reserve at Destination</strong> (matches original v3.07 <code>imAuto</code>). Auto-Scroll to Capital is under <strong>Options</strong>.
+          </div>
+        `;
+      }
+      el.innerHTML = `
+        <div class="ww-tabs">
+          <button type="button" class="ww-tab ${activeTab === 'rules' ? 'active' : ''}" data-tab="rules">Rules &amp; Unit Stats</button>
+          <button type="button" class="ww-tab ${activeTab === 'ai' ? 'active' : ''}" data-tab="ai">AI Levels</button>
+          <button type="button" class="ww-tab ${activeTab === 'keys' ? 'active' : ''}" data-tab="keys">Shortcuts</button>
+        </div>
+        <div>${body}</div>
+      `;
+      el.querySelectorAll('.ww-tab').forEach(btn => {
+        btn.onclick = () => { activeTab = btn.dataset.tab; render(); };
+      });
+    };
+    render();
+    openModal('WinWar II 3.0 — Documentation & Help', el, [{ label: 'Close', primary: true, onClick: closeModal }]);
   }
 
   function showAboutModal() {
@@ -3159,7 +3262,9 @@
         else if (a === 'toggle-drag') { state.options.dragScroll = !state.options.dragScroll; syncAudioUI(); }
         else if (a === 'toggle-autoreserve') { state.options.autoReserve = !state.options.autoReserve; syncAudioUI(); setMsg(state.options.autoReserve ? 'Auto-Reserve at destination ON.' : 'Auto-Reserve at destination OFF.'); }
         else if (a === 'toggle-auto') { state.options.autoScroll = !state.options.autoScroll; syncAudioUI(); }
-        else if (a === 'help-rules') showHelpModal();
+        else if (a === 'help-rules') showHelpModal('rules');
+        else if (a === 'help-ai') showHelpModal('ai');
+        else if (a === 'help-keys') showHelpModal('keys');
         else if (a === 'help-about') showAboutModal();
       };
     });
