@@ -1185,7 +1185,8 @@
     const myTiles = state.tiles.filter(t => t.kind === 'land' && t.nation === nid && t.factories > 0)
       .sort((a, b) => b.value - a.value);
     for (const t of myTiles) {
-      const hasPort = !!t.port && !!tileByCode[t.port];
+      const portTile = t.port ? tileByCode[t.port] : null;
+      const hasPort = !!portTile && !enemyUnitsOf(portTile, nid).some(u => UNITS[u.code].cls === 'sea');
       while (t.unitsBuilt < t.factories && n.resources >= 2) {
         const roll = Math.random();
         let code = 'INF';
@@ -2009,6 +2010,8 @@
     let remFac = t.factories - t.unitsBuilt;
     let remRP = Math.round(n.resources);
     const hasPort = !!t.port && !!tileByCode[t.port];
+    const portBlocked = hasPort && enemyUnitsOf(tileByCode[t.port], n.id).some(u => UNITS[u.code].cls === 'sea');
+    const canBuildSea = hasPort && !portBlocked;
     const qty = Object.fromEntries(UNIT_ORDER.map(c => [c, 0]));
     let selected = 'INF';
     const el = document.createElement('div');
@@ -2054,13 +2057,13 @@
               <span>Movement Rate:</span><span class="bf-stat-val">${unitMove(n.id, selected)}</span>
               <span>Cost:</span><span class="bf-stat-val">${uCost}</span>
             </div>
-            <div class="bf-desc">${UNIT_DESCS[selected]}${u.cls === 'sea' && !hasPort ? '<br /><strong>(Requires a Port!)</strong>' : ''}</div>
+            <div class="bf-desc">${UNIT_DESCS[selected]}${u.cls === 'sea' && !hasPort ? '<br /><strong>(Requires a Port!)</strong>' : (u.cls === 'sea' && portBlocked ? '<br /><strong style="color:#800000;">(Port occupied by enemy fleet!)</strong>' : '')}</div>
           </div>
         </div>
         <div class="bf-summary">
           <span>Available Resources: <span class="bf-stat-val" style="padding:2px 8px;">${remRP}</span></span>
           <span>Available Factories: <span class="bf-stat-val" style="padding:2px 8px;">${remFac}</span></span>
-          ${hasPort ? `<span style="font-weight:normal;color:#333;">Port: <strong>${t.port}</strong></span>` : ''}
+          ${hasPort ? `<span style="font-weight:normal;color:${portBlocked ? '#800000' : '#333'};">Port: <strong>${t.port}</strong>${portBlocked ? ' (blocked)' : ''}</span>` : ''}
         </div>
         <div class="bf-btns">
           <button class="win-btn" id="bf-res">Build into Reserves</button>
@@ -2073,7 +2076,7 @@
       UNIT_ORDER.forEach(code => {
         const ut = UNITS[code];
         const cost = unitCost(n.id, code);
-        const canAdd = remFac > 0 && remRP >= cost && (ut.cls !== 'sea' || hasPort);
+        const canAdd = remFac > 0 && remRP >= cost && (ut.cls !== 'sea' || canBuildSea);
         const r1 = document.createElement('div');
         r1.className = 'bf-row' + (selected === code ? ' selected' : '') + (!canAdd && qty[code] === 0 ? ' disabled' : '');
         r1.innerHTML = `<img src="assets/u_self_${code}.png" /><span>${ut.name}:</span><span class="bf-num">${cost}</span>`;
