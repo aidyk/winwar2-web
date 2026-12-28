@@ -2130,7 +2130,7 @@
       const total = g.activeCnt + g.reserveCnt;
       el.innerHTML = `
         <div class="note-box" style="max-width:446px;">
-          Click a row in <strong>Active</strong> to move 1 to Reserves, or click a row in <strong>Reserves</strong> to move 1 to Active (or use the slider/buttons below).
+          Click a row in <strong>Active</strong> to add 1 from Reserves, or click a row in <strong>Reserves</strong> to add 1 from Active (or use the slider/buttons below).
         </div>
         <div class="ar-grid">
           <div>
@@ -2169,22 +2169,22 @@
         const mvTag = item.move !== unitMove(nid, item.code) ? ` <small>(mv ${item.move})</small>` : '';
         const r1 = document.createElement('div');
         r1.className = 'ar-row' + (idx === selIdx ? ' selected' : '');
-        r1.title = 'Click to move 1 to Reserves';
+        r1.title = 'Click to add 1 from Reserves';
         r1.innerHTML = `<img src="${spriteFor(null, item.code, 'self')}" /><span>${UNITS[item.code].name}${mvTag}</span><span class="ar-cnt">${item.activeCnt}</span>`;
         r1.onclick = () => {
           selIdx = idx;
-          if (item.activeCnt > 0) { item.activeCnt--; item.reserveCnt++; }
+          if (item.reserveCnt > 0) { item.reserveCnt--; item.activeCnt++; }
           redraw();
         };
         actBox.appendChild(r1);
 
         const r2 = document.createElement('div');
         r2.className = 'ar-row' + (idx === selIdx ? ' selected' : '');
-        r2.title = 'Click to move 1 to Active';
+        r2.title = 'Click to add 1 from Active';
         r2.innerHTML = `<img src="${spriteFor(null, item.code, sideOf(nid))}" /><span>${UNITS[item.code].name}${mvTag}</span><span class="ar-cnt">${item.reserveCnt}</span>`;
         r2.onclick = () => {
           selIdx = idx;
-          if (item.reserveCnt > 0) { item.reserveCnt--; item.activeCnt++; }
+          if (item.activeCnt > 0) { item.activeCnt--; item.reserveCnt++; }
           redraw();
         };
         resBox.appendChild(r2);
