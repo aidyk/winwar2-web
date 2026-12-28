@@ -1749,12 +1749,14 @@
                   - Original <code>FINGAL.MID</code> rendered to looping MP3 + all 9 original WAV SFX.<br />
                   - Replaced missing <code>WWIIIMAG.ZIP</code> Lite placeholder with 25 Wikimedia Commons archival WWII photos (click photo to toggle historical essay).<br /><br />
                   <em>Controls &amp; UI Upgrades:</em><br />
-                  - Mapped <code>QWERT</code> / <code>ASDFG</code> 1-to-1 onto the 2×5 Active/Reserve toolbar grid.<br />
+                  - Mapped <code>QWERT</code> / <code>ASDFG</code> 1-to-1 onto the 2×5 Active/Reserve toolbar grid, plus <code>B</code> for Build Forces.<br />
+                  - Active/Reserves modal: click a row in Active to add 1 from Reserves, or click a row in Reserves to add 1 from Active (slider &amp; quick buttons synced).<br />
                   - <code>Esc</code> closes modals or clears selection; <code>Enter</code> confirms; <code>A</code>/<code>R</code> in Build Forces build Active/Reserves.<br />
-                  - Added drag-map-to-scroll (default on), mouse-wheel/pinch zoom (<code>0.3×–1.5×</code>), clickable Mini World Map, and <code>◄</code>/<code>►</code> world-wrap edge arrows.<br />
+                  - Added drag-map-to-scroll (default on), mouse-wheel/pinch zoom (<code>0.3×–1.5×</code>), clickable Mini World Map, and seamless horizontal Pacific wrap-around scrolling (interactive 2-copy seam + wrapped minimap viewport).<br />
                   - Added dedicated Shore Bombardment toolbar button with gold target highlight.<br />
                   - Moved land <code>M:X</code> badge inline next to zone value box; isolated sea stacking so sea counts never bleed over islands.<br /><br />
                   <em>Gameplay Changes &amp; Fixes:</em><br />
+                  - Blocked building sea units into ports occupied by enemy fleets (human &amp; AI; original <code>TfrmBuild</code> did not check port occupancy).<br />
                   - Activate buttons/shortcuts (<code>W/E/R/T</code>) auto-exclude <code>M:0</code> units (left in Reserve) so ready stacks stay movable.<br />
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
                   - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
