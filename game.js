@@ -157,6 +157,7 @@
       axisProdMult: cfg?.axisProd ?? 1.0,
       alliedRandom: cfg?.alliedRandom ?? 5.0,
       axisRandom: cfg?.axisRandom ?? 5.0,
+      aiLevel: cfg?.aiLevel || 'normal',
       stealthSubs: !!cfg?.stealthSubs,
       vichyFrance: false,
       gerFtrBonus: false,
@@ -1167,7 +1168,50 @@
     }
   }
 
-  // AI weighted by original RULES.TXT + Randomness slider!
+  // --- Strategic AI (global difficulty: easy | normal | hard | master) ---
+  const AI_PROFILES = {
+    easy: {
+      label: 'Easy',
+      landAtkRatio: 1.50, navalRatio: 1.45, airRatio: 1.75,
+      buildInfra: false, maxFactories: 0,
+      useBomb: false, useBombard: false, useTransports: false,
+      useSubBlockade: false, useAtomic: false, useGrant: false,
+      useKamikaze: false, useRearMarch: false,
+      neutralMinVal: 99, extraNoise: 14, garrisonScale: 0.6,
+    },
+    normal: {
+      label: 'Normal',
+      landAtkRatio: 1.05, navalRatio: 0.95, airRatio: 1.15,
+      buildInfra: true, maxFactories: 1,
+      useBomb: true, useBombard: true, useTransports: true,
+      useSubBlockade: true, useAtomic: false, useGrant: true,
+      useKamikaze: true, useRearMarch: true,
+      neutralMinVal: 3, extraNoise: 4, garrisonScale: 1.0,
+    },
+    hard: {
+      label: 'Hard',
+      landAtkRatio: 0.88, navalRatio: 0.80, airRatio: 0.95,
+      buildInfra: true, maxFactories: 2,
+      useBomb: true, useBombard: true, useTransports: true,
+      useSubBlockade: true, useAtomic: true, useGrant: true,
+      useKamikaze: true, useRearMarch: true,
+      neutralMinVal: 2, extraNoise: 1.5, garrisonScale: 1.15,
+    },
+    master: {
+      label: 'Master',
+      landAtkRatio: 0.78, navalRatio: 0.72, airRatio: 0.85,
+      buildInfra: true, maxFactories: 3,
+      useBomb: true, useBombard: true, useTransports: true,
+      useSubBlockade: true, useAtomic: true, useGrant: true,
+      useKamikaze: true, useRearMarch: true,
+      neutralMinVal: 1, extraNoise: 0, garrisonScale: 1.25,
+    },
+  };
+
+  function aiCfg() {
+    return AI_PROFILES[state?.aiLevel] || AI_PROFILES.normal;
+  }
+
   function aiRuleWeight(natId, tileName) {
     const key = natId === 'RUS' ? 'RUS' : (natId === 'IT' ? 'ITL' : natId);
     let add = 0, mult = 1.0;
@@ -1179,160 +1223,705 @@
     return { add, mult };
   }
 
-  function runAI(nid) {
-    const n = state.nations[nid];
-    const adj = NATION_ADJ[nid] || n.name;
-    const randAmp = (n.side === 'axis' ? (state.axisRandom ?? 5) : (state.alliedRandom ?? 5)) * 4;
-    aiLog = [];
+  function aiFreeStripCap(tile, nid) {
+    if (!tile || tile.kind !== 'land' || tile.airStrips <= 0) return 0;
+    const friendly = sideOf(tile.nation) !== 'neutral' &&
+      (state.freeForAll ? tile.nation === nid : sideOf(tile.nation) === sideOf(nid));
+    if (!friendly) return 0;
+    const used = tile.units.reduce((a, u) => {
+      if (u.count <= 0 || UNITS[u.code].cls !== 'air') return a;
+      const sameSide = state.freeForAll ? u.nation === nid : sideOf(u.nation) === sideOf(nid);
+      return sameSide ? a + u.count : a;
+    }, 0);
+    return Math.max(0, tile.airStrips - used);
+  }
 
-    // 1. Occasionally build a factory in a valuable owned tile (like Italy in ww10.jpg!)
-    const facCandidates = state.tiles
-      .filter(t => t.kind === 'land' && t.nation === nid && t.value >= 3 && t.factories < t.value * 2)
-      .sort((a, b) => b.value - a.value);
-    if (facCandidates.length && n.resources >= 20) {
-      const ft = facCandidates[0];
-      const maxNew = Math.min(2, Math.floor((n.resources - 12) / 10));
-      for (let i = 0; i < maxNew; i++) {
-        if (n.resources < 8) break;
-        n.resources -= 8;
-        ft.factories++;
-        ft.unitsBuilt++; // not usable until next turn
+  function aiFreeCarrierCap(tile, nid) {
+    if (!tile) return 0;
+    const cap = tile.units.reduce((a, u) => a + (u.nation === nid && u.code === 'CAR' ? u.count * 4 : 0), 0);
+    const used = tile.units.reduce((a, u) => a + (u.nation === nid && u.code === 'FTR' ? u.count : 0), 0);
+    return Math.max(0, cap - used);
+  }
+
+  function aiExpectedPower(list, isAtk, defList = []) {
+    const hasDefLand = defList.some(u => UNITS[u.code].cls === 'land' && u.count > 0);
+    const hasDefSub = defList.some(u => u.code === 'SUB' && u.count > 0);
+    const onlyDefAir = defList.length > 0 && defList.every(u => UNITS[u.code].cls === 'air');
+    return list.reduce((sum, u) => {
+      if (u.count <= 0) return sum;
+      const cls = UNITS[u.code].cls;
+      let v = isAtk ? unitAtk(u.nation, u.code) : unitDef(u.nation, u.code);
+      if (cls === 'land' && onlyDefAir) v *= 0.5;
+      if (isAtk && hasDefSub && !hasDefLand && defList.every(d => d.code === 'SUB') && u.code !== 'SUB') v *= 0.5;
+      if (isAtk && u.code === 'SUB') v *= 1.15; // first-strike value
+      return sum + u.count * v;
+    }, 0);
+  }
+
+  function aiTileThreat(tile, nid) {
+    let threat = 0;
+    tile.adjacent.forEach(c => {
+      const adj = tileByCode[c];
+      if (!adj) return;
+      const enemies = visibleEnemyUnitsOf(adj, nid);
+      if (!enemies.length) return;
+      // Only count land/air threats against land tiles, sea/air against sea tiles
+      const rel = enemies.filter(u => {
+        const cls = UNITS[u.code].cls;
+        return tile.kind === 'land' ? (cls === 'land' || cls === 'air') : (cls === 'sea' || cls === 'air');
+      });
+      threat += aiExpectedPower(rel, true);
+    });
+    return threat;
+  }
+
+  function aiBuildBfs(isTarget, canPass) {
+    const dist = {};
+    const q = [];
+    state.tiles.forEach(t => {
+      if (isTarget(t)) { dist[t.code] = 0; q.push(t); }
+    });
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++];
+      const cd = dist[cur.code];
+      cur.adjacent.forEach(ac => {
+        if (dist[ac] !== undefined) return;
+        const nt = tileByCode[ac];
+        if (!nt || !canPass(nt)) return;
+        dist[ac] = cd + 1;
+        q.push(nt);
+      });
+    }
+    return dist;
+  }
+
+  function aiAirReachable(startTile, maxMove) {
+    const dist = { [startTile.code]: 0 };
+    const q = [startTile];
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++];
+      const cd = dist[cur.code];
+      if (cd >= maxMove) continue;
+      cur.adjacent.forEach(ac => {
+        if (dist[ac] !== undefined) return;
+        if (!tileByCode[ac]) return;
+        dist[ac] = cd + 1;
+        q.push(tileByCode[ac]);
+      });
+    }
+    return dist;
+  }
+
+  function aiFindAirPath(startTile, targetCode, maxMove) {
+    if (startTile.code === targetCode) return [startTile.code];
+    const prev = { [startTile.code]: null };
+    const dist = { [startTile.code]: 0 };
+    const q = [startTile];
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++];
+      const cd = dist[cur.code];
+      if (cd >= maxMove) continue;
+      for (const ac of cur.adjacent) {
+        if (dist[ac] !== undefined || !tileByCode[ac]) continue;
+        dist[ac] = cd + 1;
+        prev[ac] = cur.code;
+        if (ac === targetCode) {
+          const path = [];
+          let p = ac;
+          while (p !== null) { path.push(p); p = prev[p]; }
+          return path.reverse();
+        }
+        q.push(tileByCode[ac]);
+      }
+    }
+    return null;
+  }
+
+  function aiSetOnlyActive(tile, nid, pred) {
+    tile.units.forEach(u => {
+      u.active = (u.nation === nid && u.count > 0 && pred(u));
+    });
+  }
+
+  function aiMoveAlongAirPath(nid, path, pred, opts = {}) {
+    if (!path || path.length < 2) return false;
+    let cur = path[0];
+    for (let i = 1; i < path.length; i++) {
+      const next = path[i];
+      const src = tileByCode[cur];
+      const dst = tileByCode[next];
+      if (!src || !dst) return false;
+      aiSetOnlyActive(src, nid, u => u.move >= 1 && pred(u));
+      const act = unitsOf(src, nid, true);
+      if (!act.length) return false;
+      const isLast = (i === path.length - 1);
+      executeMove(cur, next, isLast ? opts : {});
+      if (isLast && opts.airStrike) {
+        // Stay in next if surviving
+        return dst.units.some(u => u.nation === nid && u.count > 0 && pred(u));
+      }
+      cur = next;
+    }
+    return true;
+  }
+
+  function aiNearestFriendlyAirBase(fromTile, nid, code, maxDist, excludeFull = true) {
+    const reach = aiAirReachable(fromTile, maxDist);
+    let best = null, bestScore = 9999;
+    Object.entries(reach).forEach(([tc, d]) => {
+      const t = tileByCode[tc];
+      if (!t || d > maxDist) return;
+      const freeStrip = aiFreeStripCap(t, nid);
+      const freeCar = (code === 'FTR') ? aiFreeCarrierCap(t, nid) : 0;
+      if (excludeFull && freeStrip <= 0 && freeCar <= 0) return;
+      if (!excludeFull && !(t.kind === 'land' && t.airStrips > 0 && (state.freeForAll ? t.nation === nid : sideOf(t.nation) === sideOf(nid))) && freeCar <= 0) return;
+      const sc = d - (freeStrip > 0 ? 0.2 : 0);
+      if (sc < bestScore) { bestScore = sc; best = { tile: t, dist: d, cap: freeStrip + freeCar }; }
+    });
+    return best;
+  }
+
+  function aiDoEconomy(nid, cfg) {
+    const n = state.nations[nid];
+    // 1. Atomic Research (Hard/Master when economy is healthy)
+    if (cfg.useAtomic && !n.hasAtomBomb && n.resources >= 24) {
+      const clicks = n.resources >= 50 ? 2 : 1;
+      for (let i = 0; i < clicks; i++) {
+        if (n.resources < 2) break;
+        n.resources -= 2;
+        n.atomicSpentThisTurn++;
+        n.atomicProgress += 12 / (1 + n.atomicSpentThisTurn * 0.85);
       }
     }
 
-    // 2. Build land, air & sea units at owned factories
-    const myTiles = state.tiles.filter(t => t.kind === 'land' && t.nation === nid && t.factories > 0)
-      .sort((a, b) => b.value - a.value);
-    for (const t of myTiles) {
+    // 2. Grant RP to a struggling frontline ally (e.g., USA -> UK/RUS, GER -> IT)
+    if (cfg.useGrant && !state.freeForAll && n.resources >= 34 && n.commit >= 0.7) {
+      const allies = TURN_ORDER
+        .filter(id => id !== nid && sideOf(id) === n.side)
+        .map(id => state.nations[id])
+        .filter(a => {
+          const ownsAny = state.tiles.some(t => t.kind === 'land' && t.nation === a.id && t.factories > 0);
+          return ownsAny && a.resources < 12;
+        })
+        .sort((a, b) => a.resources - b.resources);
+      if (allies.length) {
+        const amt = Math.min(10, Math.floor((n.resources - 24) * 0.4));
+        if (amt >= 4) {
+          n.resources -= amt;
+          allies[0].grantedPending = (allies[0].grantedPending || 0) + amt;
+        }
+      }
+    }
+
+    const myLand = state.tiles.filter(t => t.kind === 'land' && t.nation === nid);
+    if (!myLand.length) return;
+
+    // 3. Infrastructure: Factories (safe rich hubs), AA Guns (threatened hubs), Air Strips (when air-capped)
+    if (cfg.buildInfra && n.resources >= 14) {
+      const facCands = myLand
+        .filter(t => t.value >= 3 && t.factories < Math.min(26, t.value * 2))
+        .map(t => ({ t, threat: aiTileThreat(t, nid) }))
+        .sort((a, b) => (b.t.value - b.threat * 0.015) - (a.t.value - a.threat * 0.015));
+      if (facCands.length && n.resources >= 20) {
+        const ft = facCands[0].t;
+        const maxNew = Math.min(cfg.maxFactories, Math.floor((n.resources - 12) / 10));
+        for (let i = 0; i < maxNew; i++) {
+          if (n.resources < 8) break;
+          n.resources -= 8;
+          ft.factories++;
+          ft.unitsBuilt++; // unusable until next turn
+        }
+      }
+      // Build AA gun in high-value threatened factory with low AA
+      if (cfg.maxFactories >= 2 && n.resources >= 18) {
+        const aaHub = myLand
+          .filter(t => t.factories >= 4 && t.aaGuns < 6 && aiTileThreat(t, nid) > 40)
+          .sort((a, b) => b.value - a.value)[0];
+        if (aaHub) {
+          n.resources -= 4;
+          aaHub.aaGuns++;
+        }
+      }
+      // Build Air Strip if a major hub is capped or empty
+      if (n.resources >= 16) {
+        const stripHub = myLand
+          .filter(t => t.factories >= 4 && aiFreeStripCap(t, nid) <= 1 && t.airStrips < 18)
+          .sort((a, b) => b.value - a.value)[0];
+        if (stripHub && (nid === 'GER' || nid === 'UK' || nid === 'USA' || nid === 'JAP')) {
+          n.resources -= 4;
+          stripHub.airStrips++;
+        }
+      }
+    }
+
+    // 4. Role-aware, nation-aware Unit Production
+    const myFactories = myLand.filter(t => t.factories > 0 && t.unitsBuilt < t.factories)
+      .sort((a, b) => (aiTileThreat(b, nid) > 0 ? 1 : 0) - (aiTileThreat(a, nid) > 0 ? 1 : 0) || b.value - a.value);
+    const totalTrn = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'TRN' ? u.count : 0), 0), 0);
+    const totalSub = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'SUB' ? u.count : 0), 0), 0);
+    const totalBom = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'BOM' ? u.count : 0), 0), 0);
+    const navalNation = ['USA', 'UK', 'JAP', 'IT'].includes(nid);
+
+    for (const t of myFactories) {
       const portTile = t.port ? tileByCode[t.port] : null;
       const hasPort = !!portTile && !visibleEnemyUnitsOf(portTile, nid).some(u => UNITS[u.code].cls === 'sea');
+      const threat = aiTileThreat(t, nid);
+      const myDefHere = aiExpectedPower(t.units.filter(u => u.nation === nid && UNITS[u.code].cls !== 'sea'), false);
+      const underThreat = threat > myDefHere * 0.75;
+
       while (t.unitsBuilt < t.factories && n.resources >= 2) {
-        const airUsedHere = t.units.reduce((a, u) => {
-          if (u.count <= 0 || UNITS[u.code].cls !== 'air') return a;
-          const sameSide = state.freeForAll ? u.nation === nid : sideOf(u.nation) === sideOf(nid);
-          return sameSide ? a + u.count : a;
-        }, 0);
-        const hasStripSlot = t.airStrips > airUsedHere;
+        const hasStripSlot = aiFreeStripCap(t, nid) > 0;
         const roll = Math.random();
         let code = 'INF';
-        if (hasPort && n.resources >= 6 && roll < 0.16) {
-          code = roll < 0.08 ? 'DES' : (n.resources >= 15 && roll < 0.11 ? 'BTL' : 'SUB');
-        } else if (hasStripSlot && n.resources >= unitCost(nid, 'FTR') && roll < 0.30) {
+
+        if (underThreat && myDefHere < threat * 1.2) {
+          // Best defense per RP is INF (30/2 = 15 def/RP)!
+          code = (roll < 0.25 && n.resources >= 4) ? 'ARM' : 'INF';
+        } else if (hasPort && cfg.useTransports && navalNation && totalTrn < (nid === 'JAP' ? 6 : 5) && n.resources >= unitCost(nid, 'TRN') && roll < 0.14) {
+          code = 'TRN';
+        } else if (hasPort && cfg.useSubBlockade && (nid === 'GER' || nid === 'JAP' || nid === 'USA') && totalSub < 6 && n.resources >= unitCost(nid, 'SUB') && roll < 0.18) {
+          code = 'SUB';
+        } else if (hasPort && navalNation && n.resources >= 15 && roll < 0.08) {
+          code = roll < 0.04 ? 'CAR' : 'BTL';
+        } else if (hasPort && navalNation && n.resources >= 3 && roll < 0.22) {
+          code = 'DES';
+        } else if (hasStripSlot && cfg.useBomb && totalBom < (nid === 'GER' ? 5 : 4) && n.resources >= unitCost(nid, 'BOM') && roll < (nid === 'GER' ? 0.12 : 0.07)) {
+          code = 'BOM';
+        } else if (hasStripSlot && n.resources >= unitCost(nid, 'FTR') && roll < (nid === 'GER' ? 0.34 : 0.24)) {
           code = 'FTR';
-        } else if (n.resources >= 4 && roll < 0.56) {
+        } else if (n.resources >= 4 && roll < (cfg.label === 'Easy' ? 0.22 : 0.50)) {
           code = 'ARM';
         }
+
         const cost = unitCost(nid, code);
         if (n.resources < cost) code = 'INF';
+        if (UNITS[code].cls === 'sea' && !hasPort) code = 'INF';
+        if (UNITS[code].cls === 'air' && !hasStripSlot) code = 'INF';
         if (n.resources < unitCost(nid, code)) break;
-        const dst = UNITS[code].cls === 'sea' ? tileByCode[t.port] : t;
+
+        const dst = UNITS[code].cls === 'sea' ? portTile : t;
         n.resources -= unitCost(nid, code);
         t.unitsBuilt++;
         mergeUnit(dst, { nation: nid, code, count: 1, move: 0, active: false, bombed: false });
       }
     }
+  }
 
-    // 3. Move & attack with land forces toward highest-weighted adjacent target
-    state.tiles.filter(t => t.kind === 'land').forEach(src => {
-      const land = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
-      if (!land.length) return;
-      if (src.capital && src.nation === nid) {
-        const inf = land.find(u => u.code === 'INF');
-        if (inf && inf.count <= 3 && land.length === 1) return;
+  function aiDoBombard(nid, cfg, adj, logs) {
+    if (!cfg.useBombard) return;
+    state.tiles.filter(t => t.kind === 'sea').forEach(src => {
+      const btls = src.units.filter(u => u.nation === nid && u.code === 'BTL' && !u.bombed && u.count > 0);
+      if (!btls.length) return;
+      const targets = src.adjacent
+        .map(c => tileByCode[c])
+        .filter(d => d && d.kind === 'land' && enemyUnitsOf(d, nid).some(u => UNITS[u.code].cls === 'land'))
+        .sort((a, b) => (b.value + b.factories * 2) - (a.value + a.factories * 2));
+      if (!targets.length) return;
+      const dst = targets[0];
+      btls.forEach(u => u.bombed = true);
+      const totalBtl = btls.reduce((a, u) => a + u.count, 0);
+      let hits = 0;
+      for (let i = 0; i < totalBtl; i++) if (Math.random() < 0.72) hits++;
+      const enemyLand = dst.units.filter(u => isHostile(nid, u.nation) && UNITS[u.code].cls === 'land' && u.count > 0);
+      let killed = 0;
+      for (let i = 0; i < hits; i++) {
+        const pool = enemyLand.filter(u => u.count > 0);
+        if (!pool.length) break;
+        const tgt = pool[Math.floor(Math.random() * pool.length)];
+        tgt.count--; killed++;
       }
-      let bestDst = null, bestW = -99999;
+      cleanupTile(dst);
+      if (killed > 0) logs.push(`${adj} battleships bombarded ${dst.name} (-${killed} units)!`);
+    });
+  }
+
+  function aiDoAirOps(nid, cfg, adj, logs) {
+    const n = state.nations[nid];
+    // A. Strategic Bombing & Atomic Bomb (with return to base!)
+    if (cfg.useBomb) {
+      state.tiles.filter(t => t.kind === 'land' && t.nation === nid).forEach(src => {
+        const bmbs = src.units.filter(u => u.nation === nid && u.code === 'BOM' && !u.bombed && u.move >= 2 && u.count > 0);
+        if (!bmbs.length) return;
+        const mv = minMove(bmbs);
+        const reach = aiAirReachable(src, Math.floor(mv / 2));
+        const targets = Object.entries(reach)
+          .map(([tc, d]) => ({ t: tileByCode[tc], d }))
+          .filter(({ t, d }) => t && d >= 1 && t.kind === 'land' && isHostile(nid, t.nation) && (t.factories > 0 || t.value >= 4))
+          .sort((a, b) => (b.t.value + b.t.factories * 2 - b.t.aaGuns * 4.5) - (a.t.value + a.t.factories * 2 - a.t.aaGuns * 4.5));
+        if (!targets.length) return;
+        const pick = targets[0];
+        const pathOut = aiFindAirPath(src, pick.t.code, mv);
+        if (!pathOut) return;
+        const remAfterOut = mv - (pathOut.length - 1);
+        const backBase = aiNearestFriendlyAirBase(pick.t, nid, 'BOM', remAfterOut, false);
+        if (!backBase) return;
+
+        aiMoveAlongAirPath(nid, pathOut, u => u.code === 'BOM' && !u.bombed);
+        const over = pick.t.units.filter(u => u.nation === nid && u.code === 'BOM' && !u.bombed && u.count > 0);
+        const nB = over.reduce((a, u) => a + u.count, 0);
+        if (nB > 0) {
+          if (n.hasAtomBomb && cfg.useAtomic && pick.t.value >= 6) {
+            over[0].bombed = true;
+            const red = Math.max(1, Math.min(pick.t.value, Math.ceil(pick.t.value * 0.6)));
+            pick.t.value -= red;
+            pick.t.factories = Math.max(0, pick.t.factories - 2);
+            pick.t.aaGuns = 0;
+            pick.t.airStrips = Math.max(0, pick.t.airStrips - 2);
+            logs.push(`${adj} dropped an ATOMIC BOMB on ${pick.t.name}!`);
+          } else {
+            over.forEach(u => u.bombed = true);
+            const dmg = Math.max(1, Math.round(nB * (1.8 + Math.random() * 1.6)));
+            pick.t.bombDamage = +(pick.t.bombDamage + dmg).toFixed(1);
+            for (let i = 0; i < nB; i++) {
+              if (pick.t.factories > 0 && Math.random() < 0.16) pick.t.factories--;
+              if (pick.t.aaGuns > 0 && Math.random() < 0.14) pick.t.aaGuns--;
+              if (pick.t.airStrips > 0 && Math.random() < 0.14) pick.t.airStrips--;
+            }
+            logs.push(`${adj} Bombers have bombed ${pick.t.name}! (${dmg} dmg)`);
+          }
+          const backPath = aiFindAirPath(pick.t, backBase.tile.code, remAfterOut);
+          if (backPath) aiMoveAlongAirPath(nid, backPath, u => u.code === 'BOM');
+        }
+      });
+    }
+
+    // B. Calculated Fighter Air Strikes (and Japanese Kamikaze Turn 4+!)
+    state.tiles.forEach(src => {
+      const ftrs = src.units.filter(u => u.nation === nid && u.code === 'FTR' && u.move >= 2 && u.count > 0);
+      if (!ftrs.length) return;
+      const myP = aiExpectedPower(ftrs, true);
+      const isJapKamikaze = (nid === 'JAP' && state.turn >= 4 && cfg.useKamikaze);
+
+      let best = null, bestScore = -999;
       src.adjacent.forEach(ac => {
         const dst = tileByCode[ac];
-        if (!dst || dst.kind !== 'land') return;
-        if (sideOf(dst.nation) === 'neutral' && (!canAttackNeutral(nid) || dst.value < 2)) return;
-        const rw = aiRuleWeight(nid, dst.name);
-        let w = dst.value * 12 + (Math.random() - 0.5) * randAmp;
-        if (isHostile(nid, dst.nation)) {
-          const myP = land.reduce((a, u) => a + u.count * unitAtk(nid, u.code), 0);
-          const enP = enemyUnitsOf(dst, nid).reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
-          if (enP === 0) w += 180;
-          else if (myP >= enP * 1.1) w += 80;
-          else w -= 120;
-        } else if (sideOf(dst.nation) === 'neutral') {
-          const myP = land.reduce((a, u) => a + u.count * unitAtk(nid, u.code), 0);
-          const enP = neutralUnitsOf(dst, nid).reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
-          w += myP >= enP * 1.15 ? 90 : -140;
-        } else if (dst.nation === nid) {
-          w = -25;
+        if (!dst) return;
+        const enemies = visibleEnemyUnitsOf(dst, nid);
+        if (!enemies.length) return;
+        const hasCapShip = enemies.some(u => u.code === 'CAR' || u.code === 'BTL');
+        if (dst.kind === 'sea' && isJapKamikaze && hasCapShip && ftrs.reduce((a, u) => a + u.count, 0) >= 1) {
+          best = { dst, kamikaze: true }; bestScore = 9999; return;
         }
-        w = (w + rw.add) * rw.mult;
-        if (w > bestW) { bestW = w; bestDst = dst; }
+        const enDef = aiExpectedPower(enemies, false, ftrs);
+        // Only strike favorable targets where we can return to base!
+        const aaPenalty = (dst.kind === 'land' ? dst.aaGuns * 20 : 0);
+        const effMyP = myP - aaPenalty;
+        if (effMyP >= enDef * cfg.airRatio) {
+          const sc = effMyP - enDef + (dst.kind === 'sea' ? 25 : 0);
+          if (sc > bestScore) { bestScore = sc; best = { dst, kamikaze: false }; }
+        }
       });
-      if (bestDst && bestW > 20) {
-        const hadEnemy = enemyUnitsOf(bestDst, nid).length > 0 || sideOf(bestDst.nation) === 'neutral';
-        const prevOwner = bestDst.nation;
-        src.units.forEach(u => {
-          u.active = (u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
-        });
-        if (src.capital && src.nation === nid) {
-          const inf = src.units.find(u => u.nation === nid && u.code === 'INF' && u.active);
-          if (inf && inf.count > 3) {
-            mergeUnit(src, { nation: nid, code: 'INF', count: 3, move: inf.move, active: false, bombed: false });
-            inf.count -= 3;
+
+      if (best) {
+        aiSetOnlyActive(src, nid, u => u.code === 'FTR' && u.move >= 2);
+        if (best.kamikaze) {
+          logs.push(`${adj} launches Kamikaze attack near ${nearLandName(best.dst)}!`);
+          executeMove(src.code, best.dst.code, { kamikaze: true });
+        } else {
+          logs.push(`${adj} air units engage enemy forces near ${nearLandName(best.dst)}!`);
+          executeMove(src.code, best.dst.code, { airStrike: true });
+          const retFtrs = best.dst.units.filter(u => u.nation === nid && u.code === 'FTR' && u.move >= 1 && u.count > 0);
+          if (retFtrs.length > 0) {
+            const retBase = (aiFreeStripCap(src, nid) > 0 || aiFreeCarrierCap(src, nid) > 0)
+              ? src
+              : aiNearestFriendlyAirBase(best.dst, nid, 'FTR', minMove(retFtrs), true)?.tile;
+            if (retBase) {
+              const retPath = aiFindAirPath(best.dst, retBase.code, minMove(retFtrs));
+              if (retPath) aiMoveAlongAirPath(nid, retPath, u => u.code === 'FTR' && u.move >= 1);
+            }
           }
-        }
-        if (hadEnemy) aiLog.push(`${adj} forces attack ${bestDst.name}!`);
-        executeMove(src.code, bestDst.code);
-        if (bestDst.nation === nid && prevOwner !== nid) {
-          aiLog.push(`${adj} forces have conquered ${bestDst.name}!`);
         }
       }
     });
 
-    // 4. Move & engage enemy fleets with sea units!
+    // C. Forward-base excess idle air units closer to the front (Hard/Master)
+    if (cfg.useRearMarch) {
+      const airDist = aiBuildBfs(
+        t => t.kind === 'land' && isHostile(nid, t.nation),
+        () => true
+      );
+      state.tiles.filter(t => t.kind === 'land' && t.nation === nid).forEach(src => {
+        const curDist = airDist[src.code];
+        if (curDist === undefined || curDist <= 1) return;
+        const ftrs = src.units.filter(u => u.nation === nid && u.code === 'FTR' && u.move >= 2 && u.count > 0);
+        if (!ftrs.length) return;
+        const mv = minMove(ftrs);
+        const reach = aiAirReachable(src, mv);
+        let bestDst = null, bestD = curDist;
+        Object.entries(reach).forEach(([tc, d]) => {
+          const nt = tileByCode[tc];
+          if (!nt || d === 0 || nt.kind !== 'land') return;
+          if (aiFreeStripCap(nt, nid) <= 0) return;
+          const fd = airDist[tc];
+          if (fd !== undefined && fd < bestD) { bestD = fd; bestDst = nt; }
+        });
+        if (bestDst) {
+          const free = aiFreeStripCap(bestDst, nid);
+          const ftr = ftrs[0];
+          const send = Math.min(ftr.count, free);
+          if (send > 0) {
+            if (ftr.count > send) {
+              mergeUnit(src, { nation: nid, code: 'FTR', count: ftr.count - send, move: ftr.move, active: false, bombed: false });
+              ftr.count = send;
+            }
+            const path = aiFindAirPath(src, bestDst.code, mv);
+            if (path) aiMoveAlongAirPath(nid, path, u => u.code === 'FTR');
+          }
+        }
+      });
+    }
+  }
+
+  function aiDoTransportOps(nid, cfg, adj, logs) {
+    if (!cfg.useTransports) return;
+    // A. Unload embarked land units from sea zones onto adjacent enemy/neutral/frontline coasts
+    state.tiles.filter(t => t.kind === 'sea').forEach(src => {
+      const embarked = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
+      if (!embarked.length) return;
+      const myP = aiExpectedPower(embarked, true);
+      let bestDst = null, bestScore = -999;
+      src.adjacent.forEach(ac => {
+        const dst = tileByCode[ac];
+        if (!dst || dst.kind !== 'land') return;
+        const enemies = enemyUnitsOf(dst, nid);
+        if (isHostile(nid, dst.nation)) {
+          const enP = aiExpectedPower(enemies, false, embarked);
+          if (enemies.length === 0) {
+            const sc = 300 + dst.value * 20;
+            if (sc > bestScore) { bestScore = sc; bestDst = dst; }
+          } else if (myP >= enP * (cfg.landAtkRatio + 0.1)) {
+            const sc = 150 + dst.value * 12 + (myP - enP) * 0.5;
+            if (sc > bestScore) { bestScore = sc; bestDst = dst; }
+          }
+        } else if (sideOf(dst.nation) === 'neutral' && canAttackNeutral(nid) && dst.value >= cfg.neutralMinVal) {
+          const enP = aiExpectedPower(neutralUnitsOf(dst, nid), false, embarked);
+          if (myP >= enP * cfg.landAtkRatio) {
+            const sc = 120 + dst.value * 15;
+            if (sc > bestScore) { bestScore = sc; bestDst = dst; }
+          }
+        }
+      });
+      if (bestDst) {
+        aiSetOnlyActive(src, nid, u => UNITS[u.code].cls === 'land' && u.move >= 1);
+        const hadEnemy = enemyUnitsOf(bestDst, nid).length > 0 || sideOf(bestDst.nation) === 'neutral';
+        const prevOwner = bestDst.nation;
+        if (hadEnemy) logs.push(`${adj} amphibious forces assault ${bestDst.name}!`);
+        executeMove(src.code, bestDst.code);
+        if (bestDst.nation === nid && prevOwner !== nid) {
+          logs.push(`${adj} forces have conquered ${bestDst.name}!`);
+        }
+      }
+    });
+
+    // B. Board spare coastal land armies onto adjacent TRNs with free capacity
+    const landFrontDist = aiBuildBfs(
+      t => t.kind === 'land' && (isHostile(nid, t.nation) || (sideOf(t.nation) === 'neutral' && canAttackNeutral(nid) && t.value >= cfg.neutralMinVal)),
+      t => t.kind === 'land'
+    );
+    state.tiles.filter(t => t.kind === 'land' && t.nation === nid).forEach(src => {
+      // Only embark from coastal hubs not directly on an active enemy land border
+      if ((landFrontDist[src.code] ?? 99) <= 1) return;
+      const freeSea = src.adjacent
+        .map(c => tileByCode[c])
+        .find(s => s && s.kind === 'sea' && transportCapacity(s, nid) - landWeight(s, nid) >= 1 && visibleEnemyUnitsOf(s, nid).length === 0);
+      if (!freeSea) return;
+      const availSlots = transportCapacity(freeSea, nid) - landWeight(freeSea, nid);
+      const land = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
+      if (!land.length) return;
+      // Keep minimum garrison on capital
+      const keepInf = src.capital ? 3 : 0;
+      const inf = land.find(u => u.code === 'INF');
+      if (!inf || inf.count <= keepInf) return;
+      const load = Math.min(availSlots, inf.count - keepInf);
+      if (load <= 0) return;
+      const remain = inf.count - load;
+      mergeUnit(src, { nation: nid, code: 'INF', count: remain, move: inf.move, active: false, bombed: false });
+      inf.count = load;
+      aiSetOnlyActive(src, nid, u => u === inf);
+      executeMove(src.code, freeSea.code);
+    });
+
+    // C. Sail loaded TRNs toward hostile coastal sea zones
+    const seaCoastDist = aiBuildBfs(
+      t => t.kind === 'sea' && t.adjacent.some(ac => {
+        const l = tileByCode[ac];
+        return l && l.kind === 'land' && isHostile(nid, l.nation);
+      }),
+      t => t.kind === 'sea'
+    );
+    state.tiles.filter(t => t.kind === 'sea').forEach(src => {
+      const hasTrn = src.units.some(u => u.nation === nid && u.code === 'TRN' && u.move >= 1 && u.count > 0);
+      const hasCargo = landWeight(src, nid) > 0;
+      if (!hasTrn || !hasCargo) return;
+      const curD = seaCoastDist[src.code];
+      if (curD === undefined || curD === 0) return;
+      const next = src.adjacent
+        .map(c => tileByCode[c])
+        .filter(d => d && d.kind === 'sea' && visibleEnemyUnitsOf(d, nid).length === 0 && (seaCoastDist[d.code] ?? 99) < curD)
+        .sort((a, b) => (seaCoastDist[a.code] ?? 99) - (seaCoastDist[b.code] ?? 99))[0];
+      if (next) {
+        aiSetOnlyActive(src, nid, u => UNITS[u.code].cls === 'sea' && u.move >= 1);
+        executeMove(src.code, next.code);
+      }
+    });
+  }
+
+  function aiDoLandOps(nid, cfg, adj, logs) {
+    const n = state.nations[nid];
+    const randAmp = (n.side === 'axis' ? (state.axisRandom ?? 5) : (state.alliedRandom ?? 5)) * 2 + cfg.extraNoise;
+    const frontDist = aiBuildBfs(
+      t => t.kind === 'land' && (isHostile(nid, t.nation) || (sideOf(t.nation) === 'neutral' && canAttackNeutral(nid) && t.value >= cfg.neutralMinVal)),
+      t => t.kind === 'land'
+    );
+
+    state.tiles.filter(t => t.kind === 'land').forEach(src => {
+      const land = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
+      if (!land.length) return;
+      const threat = aiTileThreat(src, nid);
+      const isOwnedHub = (src.nation === nid && (src.capital || src.factories >= 6));
+      const minKeep = isOwnedHub ? Math.max(2, Math.min(4, Math.ceil((threat / 30) * cfg.garrisonScale))) : (src.nation === nid && threat > 0 ? 1 : 0);
+
+      let bestDst = null, bestW = -99999;
+      const myTotalP = aiExpectedPower(land, true);
+
+      src.adjacent.forEach(ac => {
+        const dst = tileByCode[ac];
+        if (!dst || dst.kind !== 'land') return;
+        const isNeu = sideOf(dst.nation) === 'neutral';
+        if (isNeu && (!canAttackNeutral(nid) || dst.value < cfg.neutralMinVal)) return;
+        const rw = aiRuleWeight(nid, dst.name);
+        let w = dst.value * 12 + (Math.random() - 0.5) * randAmp;
+
+        if (isHostile(nid, dst.nation)) {
+          const enemies = enemyUnitsOf(dst, nid);
+          const enP = aiExpectedPower(enemies, false, land);
+          if (enemies.length === 0) w += 220 + dst.factories * 8;
+          else if (myTotalP >= enP * cfg.landAtkRatio) w += 95 + (myTotalP - enP) * 0.4 + dst.factories * 5;
+          else w -= 160;
+        } else if (isNeu) {
+          const enP = aiExpectedPower(neutralUnitsOf(dst, nid), false, land);
+          if (myTotalP >= enP * (cfg.landAtkRatio + 0.05)) w += 85 + dst.value * 10;
+          else w -= 150;
+        } else if (cfg.useRearMarch && sideOf(dst.nation) === sideOf(nid)) {
+          // March rear armies toward the active front along BFS shortest path!
+          const curD = frontDist[src.code];
+          const nxtD = frontDist[dst.code];
+          if (curD !== undefined && curD > 1 && nxtD !== undefined && nxtD < curD) {
+            w += 40 + (curD - nxtD) * 20;
+          } else {
+            w = -40;
+          }
+        } else {
+          w = -40;
+        }
+        w = (w + rw.add) * rw.mult;
+        if (w > bestW) { bestW = w; bestDst = dst; }
+      });
+
+      if (bestDst && bestW > 20) {
+        const hadEnemy = enemyUnitsOf(bestDst, nid).length > 0 || sideOf(bestDst.nation) === 'neutral';
+        const prevOwner = bestDst.nation;
+        aiSetOnlyActive(src, nid, u => UNITS[u.code].cls === 'land' && u.move >= 1);
+        // Keep scaled garrison on capitals / threatened factories
+        if (minKeep > 0) {
+          const inf = src.units.find(u => u.nation === nid && u.code === 'INF' && u.active);
+          if (inf) {
+            if (inf.count <= minKeep && land.length === 1) return;
+            if (inf.count > minKeep) {
+              mergeUnit(src, { nation: nid, code: 'INF', count: minKeep, move: inf.move, active: false, bombed: false });
+              inf.count -= minKeep;
+            }
+          }
+        }
+        if (hadEnemy) logs.push(`${adj} forces attack ${bestDst.name}!`);
+        executeMove(src.code, bestDst.code);
+        if (bestDst.nation === nid && prevOwner !== nid) {
+          logs.push(`${adj} forces have conquered ${bestDst.name}!`);
+        }
+      }
+    });
+  }
+
+  function aiDoNavalOps(nid, cfg, adj, logs) {
+    const n = state.nations[nid];
+    const randAmp = (n.side === 'axis' ? (state.axisRandom ?? 5) : (state.alliedRandom ?? 5)) * 2 + cfg.extraNoise;
+    const enemyPortDist = aiBuildBfs(
+      t => t.kind === 'sea' && t.adjacent.some(ac => {
+        const l = tileByCode[ac];
+        return l && l.kind === 'land' && isHostile(nid, l.nation) && l.port === t.code;
+      }),
+      t => t.kind === 'sea'
+    );
+
+    // 1. Submarines blockade enemy ports along sea BFS (respects stealth!)
+    if (cfg.useSubBlockade) {
+      state.tiles.filter(t => t.kind === 'sea').forEach(src => {
+        const subs = src.units.filter(u => u.nation === nid && u.code === 'SUB' && u.move >= 1 && u.count > 0);
+        if (!subs.length) return;
+        const curD = enemyPortDist[src.code];
+        if (curD === undefined || curD === 0) return;
+        const next = src.adjacent
+          .map(c => tileByCode[c])
+          .filter(d => d && d.kind === 'sea' && visibleEnemyUnitsOf(d, nid).length === 0 && (enemyPortDist[d.code] ?? 99) < curD)
+          .sort((a, b) => (enemyPortDist[a.code] ?? 99) - (enemyPortDist[b.code] ?? 99))[0];
+        if (next) {
+          aiSetOnlyActive(src, nid, u => u.code === 'SUB' && u.move >= 1);
+          executeMove(src.code, next.code);
+        }
+      });
+    }
+
+    // 2. Combat fleets hunt visible weak enemy fleets (strictly obeys Stealth Submarines!)
     state.tiles.filter(t => t.kind === 'sea').forEach(src => {
       const sea = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'sea' && u.move >= 1 && u.count > 0);
       if (!sea.length) return;
-      const myP = sea.reduce((a, u) => a + u.count * unitAtk(nid, u.code), 0);
+      const myP = aiExpectedPower(sea, true);
       let target = null, bestScore = -9999;
       src.adjacent.forEach(ac => {
         const dst = tileByCode[ac];
         if (!dst || dst.kind !== 'sea') return;
         const enemies = visibleEnemyUnitsOf(dst, nid);
         if (!enemies.length) return;
-        const enP = enemies.reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
-        const sc = (myP - enP * 0.85) + (Math.random() - 0.5) * randAmp;
-        if (sc > bestScore && myP >= enP * 0.75) { bestScore = sc; target = dst; }
+        const enP = aiExpectedPower(enemies, false, sea);
+        const sc = (myP - enP * 0.9) + (Math.random() - 0.5) * randAmp;
+        if (sc > bestScore && myP >= enP * cfg.navalRatio) { bestScore = sc; target = dst; }
       });
       if (target) {
-        src.units.forEach(u => {
-          u.active = (u.nation === nid && UNITS[u.code].cls === 'sea' && u.move >= 1 && u.count > 0);
-        });
-        aiLog.push(`${adj} fleet engages enemy fleet near ${nearLandName(target)}!`);
+        aiSetOnlyActive(src, nid, u => UNITS[u.code].cls === 'sea' && u.move >= 1);
+        logs.push(`${adj} fleet engages enemy fleet near ${nearLandName(target)}!`);
         executeMove(src.code, target.code);
-      }
-    });
-
-    // 5. Air units: launch opportunistic air strikes against weak adjacent enemy fleets, then return to base!
-    state.tiles.filter(t => t.kind === 'land').forEach(src => {
-      const air = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'air' && u.move >= 2 && u.count > 0);
-      if (!air.length) return;
-      const ftrCnt = air.filter(u => u.code === 'FTR').reduce((a, u) => a + u.count, 0);
-      if (ftrCnt < 2) return;
-      const adjEnemy = src.adjacent
-        .map(c => tileByCode[c])
-        .find(d => d && d.kind === 'sea' && visibleEnemyUnitsOf(d, nid).length > 0 && visibleEnemyUnitsOf(d, nid).length <= 3);
-      if (adjEnemy && Math.random() < 0.45) {
-        src.units.forEach(u => {
-          u.active = (u.nation === nid && u.code === 'FTR' && u.move >= 2 && u.count > 0);
-        });
-        aiLog.push(`${adj} air units engage enemy fleet near ${nearLandName(adjEnemy)}!`);
-        executeMove(src.code, adjEnemy.code, { airStrike: true });
-        // Return surviving fighters with move remaining back to src airstrip
-        const retFtrs = adjEnemy.units.filter(u => u.nation === nid && u.code === 'FTR' && u.move >= 1 && u.count > 0);
-        if (retFtrs.length > 0 && src.airStrips > 0 && src.nation === nid) {
-          adjEnemy.units.forEach(u => {
-            u.active = (u.nation === nid && u.code === 'FTR' && u.move >= 1 && u.count > 0);
-          });
-          executeMove(adjEnemy.code, src.code);
+      } else if (cfg.useRearMarch && landWeight(src, nid) === 0) {
+        // Advance idle warships toward enemy ports
+        const curD = enemyPortDist[src.code];
+        if (curD !== undefined && curD > 1) {
+          const next = src.adjacent
+            .map(c => tileByCode[c])
+            .filter(d => d && d.kind === 'sea' && visibleEnemyUnitsOf(d, nid).length === 0 && (enemyPortDist[d.code] ?? 99) < curD)
+            .sort((a, b) => (enemyPortDist[a.code] ?? 99) - (enemyPortDist[b.code] ?? 99))[0];
+          if (next) {
+            aiSetOnlyActive(src, nid, u => UNITS[u.code].cls === 'sea' && u.move >= 1 && u.code !== 'TRN');
+            executeMove(src.code, next.code);
+          }
         }
       }
     });
+  }
+
+  function runAI(nid) {
+    const n = state.nations[nid];
+    const adj = NATION_ADJ[nid] || n.name;
+    const cfg = aiCfg();
+    aiLog = [];
+
+    aiDoEconomy(nid, cfg);
+    aiDoBombard(nid, cfg, adj, aiLog);
+    aiDoTransportOps(nid, cfg, adj, aiLog);
+    aiDoLandOps(nid, cfg, adj, aiLog);
+    aiDoNavalOps(nid, cfg, adj, aiLog);
+    aiDoAirOps(nid, cfg, adj, aiLog);
 
     return aiLog;
   }
@@ -1798,7 +2387,7 @@
                   - Air Strike &amp; Kamikaze stay strictly same-cell, and require &amp; spend <code>1</code> move point (prevents infinite strikes per turn).<br />
                   - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code>, <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, atomic turn-start roll + Event <code>C</code>.<br /><br />
                   <em>Approximations &amp; Not Yet Ported:</em><br />
-                  - Heuristic AI + <code>rules.txt</code> weights + Randomness slider replace <code>neurowin.dll</code> (no amphibious, bombing, shore bombard, atomic, or grant AI yet).<br />
+                  - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy</code> / <code>Normal</code> / <code>Hard</code> / <code>Master</code> in New Game Options) replaces <code>neurowin.dll</code>: multi-source BFS front-line pathfinding, threat-scaled garrisons, economy/infra planning (factories, AA, air strips), Atomic Research &amp; bombing, RP grants to allies, Shore Bombardment, Strategic Bombing with return-to-base, Transport embark/sail/amphibious assaults, Submarine port blockading, Japanese Kamikaze, calculated Air Strikes &amp; forward Air Strip basing (all strictly obeying Stealth Submarines &amp; Air Strip limits).<br />
                   - Approximate constants: move cost <code>floor(units/12)</code>, AA <code>min(45, aa*6)%</code>, bombard <code>72%/BTL</code>, bombing <code>1.8–3.4 RP/BOM</code>, blockade <code>1.5 RP/SUB</code>, atomic curve <code>12/(1+spent*0.85)</code>, A-bomb <code>-60%</code> value, commitment ramp <code>+12%/+6%</code>, amphibious cap <code>20</code> rounds.<br />
                   - Not wired yet: minor events <code>4,5,6,9,A,B,F,G,H,I,K,N,P,Q</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
                 </div>
@@ -1860,9 +2449,18 @@
           <div class="ng-slider-row"><span>Production:</span><input type="range" id="ng-xp" min="0.25" max="3" step="0.05" value="1" /><span class="ng-slider-val" id="ng-xp-v">1.00</span></div>
         </div>
       </div>
-      <div style="display:flex;gap:16px;flex-wrap:wrap;">
+      <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+        <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;">
+          AI Strength:
+          <select id="ng-ai" style="font-family:inherit;font-size:11px;">
+            <option value="easy">Easy</option>
+            <option value="normal" selected>Normal</option>
+            <option value="hard">Hard</option>
+            <option value="master">Master</option>
+          </select>
+        </label>
         <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-ffa" /> Free For All Mode</label>
-        <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-stealth" checked /> Stealth Submarines (hide until battle)</label>
+        <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-stealth" checked /> Stealth Submarines</label>
       </div>
     `;
     ['USA','UK','RUS','FRA','GER','IT','JAP'].forEach(id => {
@@ -1895,6 +2493,7 @@
           axisProd: Number(el.querySelector('#ng-xp').value),
           alliedRandom: Number(el.querySelector('#ng-ar').value),
           axisRandom: Number(el.querySelector('#ng-xr').value),
+          aiLevel: el.querySelector('#ng-ai').value,
           freeForAll: el.querySelector('#ng-ffa').checked,
           stealthSubs: el.querySelector('#ng-stealth').checked,
         });
