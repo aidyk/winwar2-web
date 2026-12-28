@@ -458,8 +458,16 @@
       return out;
     };
 
-    const aList = flatten(attUnits);
-    const dList = flatten(defUnits);
+    // Binary-verified in winwar2.exe seg2:0x0d58 (Battle):
+    // When a side has sea units (class 2, mask 4), its land units (INF/ARM aboard Transports)
+    // are excluded from combat (neither fire nor take direct hits; only lost if their TRN sinks).
+    const attHasSea = attUnits.some(u => u.count > 0 && UNITS[u.code].cls === 'sea');
+    const defHasSea = !opts.amphibious && defUnits.some(u => u.count > 0 && UNITS[u.code].cls === 'sea');
+    const attFighters = attHasSea ? attUnits.filter(u => UNITS[u.code].cls !== 'land') : attUnits;
+    const defFighters = defHasSea ? defUnits.filter(u => UNITS[u.code].cls !== 'land') : defUnits;
+
+    const aList = flatten(attFighters);
+    const dList = flatten(defFighters);
     const attLosses = {};
     const defLosses = {};
     const notes = [];
@@ -540,8 +548,8 @@
     dList.forEach(d => { if (d.dead) d.ref.count--; });
     cleanupTile(defTile);
 
-    const defLeft = defTile.units.some(u => isDef(u) && !(opts.amphibious && UNITS[u.code].cls === 'sea'));
-    const attLeft = attUnits.some(u => u.count > 0);
+    const defLeft = defFighters.some(u => u.count > 0 && !(opts.amphibious && UNITS[u.code].cls === 'sea'));
+    const attLeft = attFighters.some(u => u.count > 0);
     return { attNat, defNat: defUnits[0].nation, attLosses, defLosses, defDestroyed: !defLeft, attDestroyed: !attLeft, notes };
   }
 
@@ -718,6 +726,27 @@
       }
       if (aaLost) res.notes.unshift(`AA fire shot down ${aaLost} air unit(s)!`);
 
+      // If attacking Transports sank during a sea battle, lose their excess embarked land units right away
+      // (prevents embarked INF/ARM from teleporting back onto spare Transports remaining at src).
+      let attSunkLand = 0;
+      if (isSailing && (res.attLosses.TRN || 0) > 0) {
+        const remCap = movingArr.reduce((a, u) => a + (u.code === 'TRN' ? u.count * 2 : 0), 0);
+        const embPool = [...movingArr, ...carriedArr].filter(u => UNITS[u.code].cls === 'land' && u.count > 0);
+        const embW = embPool.reduce((a, u) => a + u.count * (u.code === 'ARM' ? 2 : 1), 0);
+        let excess = embW - remCap;
+        if (excess > 0) {
+          embPool.sort((a, b) => (a.code === 'ARM' ? -1 : 1) - (b.code === 'ARM' ? -1 : 1));
+          for (const u of embPool) {
+            if (excess <= 0) break;
+            const wt = u.code === 'ARM' ? 2 : 1;
+            const drop = Math.min(u.count, Math.ceil(excess / wt));
+            u.count -= drop;
+            excess -= drop * wt;
+            attSunkLand += drop;
+          }
+        }
+      }
+
       if (res.defDestroyed && !res.attDestroyed) {
         if (state.options.autoReserve && state.nations[natId].human) {
           dst.units.forEach(u => { if (u.nation === natId) u.active = false; });
@@ -741,8 +770,9 @@
       cleanupTile(src); cleanupTile(dst);
       const sunkDst = sinkExcessEmbarked(dst);
       const sunkSrc = sinkExcessEmbarked(src);
-      if (sunkDst + sunkSrc > 0) {
-        res.notes.push(`${sunkDst + sunkSrc} embarked land unit(s) lost with sunk Transport(s)!`);
+      const sunkTot = attSunkLand + sunkDst + sunkSrc;
+      if (sunkTot > 0) {
+        res.notes.push(`${sunkTot} embarked land unit(s) lost with sunk Transport(s)!`);
       }
       actionMode = null;
       renderAll();
@@ -1249,12 +1279,14 @@
   }
 
   function aiExpectedPower(list, isAtk, defList = []) {
+    const listHasSea = list.some(u => u.count > 0 && UNITS[u.code].cls === 'sea');
     const hasDefLand = defList.some(u => UNITS[u.code].cls === 'land' && u.count > 0);
     const hasDefSub = defList.some(u => u.code === 'SUB' && u.count > 0);
     const onlyDefAir = defList.length > 0 && defList.every(u => UNITS[u.code].cls === 'air');
     return list.reduce((sum, u) => {
       if (u.count <= 0) return sum;
       const cls = UNITS[u.code].cls;
+      if (listHasSea && cls === 'land') return sum;
       let v = isAtk ? unitAtk(u.nation, u.code) : unitDef(u.nation, u.code);
       if (cls === 'land' && onlyDefAir) v *= 0.5;
       if (isAtk && hasDefSub && !hasDefLand && defList.every(d => d.code === 'SUB') && u.code !== 'SUB') v *= 0.5;
@@ -2387,6 +2419,7 @@
                   - Fixed AI air units ignoring Air Strip/Carrier basing (enforced <code>destroyUnbasedAir</code> after AI turns, AI checks free Air Strip slots when building Fighters, and surviving AI strikers return to base when able).<br />
                   - Blocked building sea units into ports occupied by enemy fleets (human &amp; AI; original <code>TfrmBuild</code> did not check port occupancy).<br />
                   - Fixed bug where allies walking through another ally's conquered neutral/enemy zone stole ownership (matches original v3.07: only enemy/neutral zones are conquerable; liberating an enemy-held ally zone still returns it to the original ally).<br />
+                  - Binary-verified naval battle fix (<code>winwar2.exe seg2:0x0d58</code> &amp; <code>0x0b34</code>): embarked <code>INF</code>/<code>ARM</code> aboard Transports are excluded from sea-zone combat (neither fire nor take direct hits) and are only lost if their Transport sinks.<br />
                   - Activate buttons/shortcuts (<code>W/E/R/T</code>) auto-exclude <code>M:0</code> units (left in Reserve) so ready stacks stay movable.<br />
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
                   - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
