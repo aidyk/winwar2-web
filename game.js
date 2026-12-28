@@ -567,6 +567,11 @@
     if (enemyUnitsOf(dstTile, natId).length > 0) return;
 
     const prevOwner = dstTile.nation;
+    // Allies can never take over a zone already owned by their own alliance (matches original v3.07)
+    if (!state.freeForAll && sideOf(prevOwner) === sideOf(natId)) return;
+    // Only hostile zones (or neutral zones when permitted) can be conquered
+    if (!isHostile(natId, prevOwner) && !(sideOf(prevOwner) === 'neutral' && canAttackNeutral(natId))) return;
+
     // Liberate original ally zone if friendly!
     if (!state.freeForAll && sideOf(dstTile.origNation) === sideOf(natId) && dstTile.origNation !== 'NEU') {
       dstTile.nation = dstTile.origNation;
@@ -2381,6 +2386,7 @@
                   - Optional <strong>Stealth Submarines</strong> rule (selectable in New Game Options): enemy <code>SUB</code>s stay hidden on the map, attack highlights, Unit List, and AI targeting until revealed in battle.<br />
                   - Fixed AI air units ignoring Air Strip/Carrier basing (enforced <code>destroyUnbasedAir</code> after AI turns, AI checks free Air Strip slots when building Fighters, and surviving AI strikers return to base when able).<br />
                   - Blocked building sea units into ports occupied by enemy fleets (human &amp; AI; original <code>TfrmBuild</code> did not check port occupancy).<br />
+                  - Fixed bug where allies walking through another ally's conquered neutral/enemy zone stole ownership (matches original v3.07: only enemy/neutral zones are conquerable; liberating an enemy-held ally zone still returns it to the original ally).<br />
                   - Activate buttons/shortcuts (<code>W/E/R/T</code>) auto-exclude <code>M:0</code> units (left in Reserve) so ready stacks stay movable.<br />
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
                   - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
