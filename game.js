@@ -157,6 +157,7 @@
       axisProdMult: cfg?.axisProd ?? 1.0,
       alliedRandom: cfg?.alliedRandom ?? 5.0,
       axisRandom: cfg?.axisRandom ?? 5.0,
+      stealthSubs: !!cfg?.stealthSubs,
       vichyFrance: false,
       gerFtrBonus: false,
       gerBomBonus: false,
@@ -314,6 +315,18 @@
   // --- Unit Helpers ---
   function unitsOf(tile, nationId, onlyActive = false) {
     return tile.units.filter(u => u.nation === nationId && u.count > 0 && (!onlyActive || u.active));
+  }
+
+  // Stealth Submarines (3.10 optional rule): enemy SUBs are hidden until battle!
+  function isUnitVisibleTo(u, viewerNatId) {
+    if (!state.stealthSubs || u.code !== 'SUB') return true;
+    if (u.nation === viewerNatId) return true;
+    if (!state.freeForAll && sideOf(u.nation) === sideOf(viewerNatId)) return true;
+    return false;
+  }
+
+  function visibleEnemyUnitsOf(tile, nationId) {
+    return enemyUnitsOf(tile, nationId).filter(u => isUnitVisibleTo(u, nationId));
   }
 
   function enemyUnitsOf(tile, nationId) {
@@ -1137,6 +1150,12 @@
       showToast(`${n.name} Computer Player is Acting ...`, 900);
       setTimeout(() => {
         const logs = runAI(nid);
+        const crashed = findUnbasedAir(nid);
+        if (crashed.length > 0) {
+          destroyUnbasedAir(nid);
+          const nLost = crashed.reduce((a, x) => a + x.ftrs + x.bmbs, 0);
+          logs.push(`${NATION_ADJ[nid] || n.name} lost ${nLost} unbased air unit(s)!`);
+        }
         aiBusy = false;
         renderAll();
         if (logs.length > 0 && !state.options.autoCloseAI && Object.values(state.nations).some(x => x.human)) {
@@ -1186,13 +1205,19 @@
       .sort((a, b) => b.value - a.value);
     for (const t of myTiles) {
       const portTile = t.port ? tileByCode[t.port] : null;
-      const hasPort = !!portTile && !enemyUnitsOf(portTile, nid).some(u => UNITS[u.code].cls === 'sea');
+      const hasPort = !!portTile && !visibleEnemyUnitsOf(portTile, nid).some(u => UNITS[u.code].cls === 'sea');
       while (t.unitsBuilt < t.factories && n.resources >= 2) {
+        const airUsedHere = t.units.reduce((a, u) => {
+          if (u.count <= 0 || UNITS[u.code].cls !== 'air') return a;
+          const sameSide = state.freeForAll ? u.nation === nid : sideOf(u.nation) === sideOf(nid);
+          return sameSide ? a + u.count : a;
+        }, 0);
+        const hasStripSlot = t.airStrips > airUsedHere;
         const roll = Math.random();
         let code = 'INF';
         if (hasPort && n.resources >= 6 && roll < 0.16) {
           code = roll < 0.08 ? 'DES' : (n.resources >= 15 && roll < 0.11 ? 'BTL' : 'SUB');
-        } else if (n.resources >= unitCost(nid, 'FTR') && t.airStrips > 0 && roll < 0.30) {
+        } else if (hasStripSlot && n.resources >= unitCost(nid, 'FTR') && roll < 0.30) {
           code = 'FTR';
         } else if (n.resources >= 4 && roll < 0.56) {
           code = 'ARM';
@@ -1268,7 +1293,7 @@
       src.adjacent.forEach(ac => {
         const dst = tileByCode[ac];
         if (!dst || dst.kind !== 'sea') return;
-        const enemies = enemyUnitsOf(dst, nid);
+        const enemies = visibleEnemyUnitsOf(dst, nid);
         if (!enemies.length) return;
         const enP = enemies.reduce((a, u) => a + u.count * unitDef(u.nation, u.code), 0);
         const sc = (myP - enP * 0.85) + (Math.random() - 0.5) * randAmp;
@@ -1283,7 +1308,7 @@
       }
     });
 
-    // 5. Air units: launch opportunistic air strikes against weak adjacent enemy zones
+    // 5. Air units: launch opportunistic air strikes against weak adjacent enemy fleets, then return to base!
     state.tiles.filter(t => t.kind === 'land').forEach(src => {
       const air = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'air' && u.move >= 2 && u.count > 0);
       if (!air.length) return;
@@ -1291,13 +1316,21 @@
       if (ftrCnt < 2) return;
       const adjEnemy = src.adjacent
         .map(c => tileByCode[c])
-        .find(d => d && d.kind === 'sea' && enemyUnitsOf(d, nid).length > 0 && enemyUnitsOf(d, nid).length <= 3);
+        .find(d => d && d.kind === 'sea' && visibleEnemyUnitsOf(d, nid).length > 0 && visibleEnemyUnitsOf(d, nid).length <= 3);
       if (adjEnemy && Math.random() < 0.45) {
         src.units.forEach(u => {
           u.active = (u.nation === nid && u.code === 'FTR' && u.move >= 2 && u.count > 0);
         });
         aiLog.push(`${adj} air units engage enemy fleet near ${nearLandName(adjEnemy)}!`);
         executeMove(src.code, adjEnemy.code, { airStrike: true });
+        // Return surviving fighters with move remaining back to src airstrip
+        const retFtrs = adjEnemy.units.filter(u => u.nation === nid && u.code === 'FTR' && u.move >= 1 && u.count > 0);
+        if (retFtrs.length > 0 && src.airStrips > 0 && src.nation === nid) {
+          adjEnemy.units.forEach(u => {
+            u.active = (u.nation === nid && u.code === 'FTR' && u.move >= 1 && u.count > 0);
+          });
+          executeMove(adjEnemy.code, src.code);
+        }
       }
     });
 
@@ -1441,7 +1474,7 @@
         if (actionMode === 'bombard' && t.kind === 'land' && enemyUnitsOf(t, nid).some(u => UNITS[u.code].cls === 'land')) {
           adjCls = 'adj-bombard';
         } else if (selActive.length > 0 && canMove(sel, t, selActive, nid).ok) {
-          if (enemyUnitsOf(t, nid).length > 0) {
+          if (visibleEnemyUnitsOf(t, nid).length > 0) {
             adjCls = 'adj-attack';
           } else if (t.kind === 'land' && sideOf(t.nation) === 'neutral') {
             if (canAttackNeutral(nid)) adjCls = 'adj-attack';
@@ -1495,10 +1528,10 @@
         body += `<div class="z-row">${infra}</div>`;
       }
 
-      // Row 2: All units in zone by side color (blue / red / gray) — number BELOW icon!
+      // Row 2: All visible units in zone by side color (enemy SUBs hidden if stealthSubs ON!)
       const aggAll = {};
       t.units.forEach(u => {
-        if (u.count <= 0) return;
+        if (u.count <= 0 || !isUnitVisibleTo(u, nid)) return;
         const sd = sideOf(u.nation);
         const k = `${sd}_${u.code}`;
         if (!aggAll[k]) aggAll[k] = { side: sd, code: u.code, count: 0 };
@@ -1593,7 +1626,7 @@
       sel &&
       act.length > 0 &&
       act.every(u => UNITS[u.code].cls === 'air') &&
-      enemyUnitsOf(sel, n.id).length > 0 &&
+      visibleEnemyUnitsOf(sel, n.id).length > 0 &&
       minMove(act) >= 1 &&
       !aiBusy
     );
@@ -1606,7 +1639,7 @@
       state.turn >= 4 &&
       sel &&
       sel.kind === 'sea' &&
-      enemyUnitsOf(sel, n.id).length > 0 &&
+      visibleEnemyUnitsOf(sel, n.id).length > 0 &&
       act.some(u => u.code === 'FTR' && u.move >= 1) &&
       !aiBusy
     );
@@ -1756,6 +1789,8 @@
                   - Added dedicated Shore Bombardment toolbar button with gold target highlight.<br />
                   - Moved land <code>M:X</code> badge inline next to zone value box; isolated sea stacking so sea counts never bleed over islands.<br /><br />
                   <em>Gameplay Changes &amp; Fixes:</em><br />
+                  - Optional <strong>Stealth Submarines</strong> rule (selectable in New Game Options): enemy <code>SUB</code>s stay hidden on the map, attack highlights, Unit List, and AI targeting until revealed in battle.<br />
+                  - Fixed AI air units ignoring Air Strip/Carrier basing (enforced <code>destroyUnbasedAir</code> after AI turns, AI checks free Air Strip slots when building Fighters, and surviving AI strikers return to base when able).<br />
                   - Blocked building sea units into ports occupied by enemy fleets (human &amp; AI; original <code>TfrmBuild</code> did not check port occupancy).<br />
                   - Activate buttons/shortcuts (<code>W/E/R/T</code>) auto-exclude <code>M:0</code> units (left in Reserve) so ready stacks stay movable.<br />
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
@@ -1825,7 +1860,10 @@
           <div class="ng-slider-row"><span>Production:</span><input type="range" id="ng-xp" min="0.25" max="3" step="0.05" value="1" /><span class="ng-slider-val" id="ng-xp-v">1.00</span></div>
         </div>
       </div>
-      <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-ffa" /> Free For All Mode</label>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;">
+        <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-ffa" /> Free For All Mode</label>
+        <label style="display:inline-flex;align-items:center;gap:5px;font-weight:bold;"><input type="checkbox" id="ng-stealth" checked /> Stealth Submarines (hide until battle)</label>
+      </div>
     `;
     ['USA','UK','RUS','FRA','GER','IT','JAP'].forEach(id => {
       const n = D.nations[id];
@@ -1858,6 +1896,7 @@
           alliedRandom: Number(el.querySelector('#ng-ar').value),
           axisRandom: Number(el.querySelector('#ng-xr').value),
           freeForAll: el.querySelector('#ng-ffa').checked,
+          stealthSubs: el.querySelector('#ng-stealth').checked,
         });
       }},
     ]);
@@ -1884,10 +1923,17 @@
       renderAll();
       setTimeout(() => {
         const logs = runAI(curNationId());
+        const nid0 = curNationId();
+        const crashed = findUnbasedAir(nid0);
+        if (crashed.length > 0) {
+          destroyUnbasedAir(nid0);
+          const nLost = crashed.reduce((a, x) => a + x.ftrs + x.bmbs, 0);
+          logs.push(`${NATION_ADJ[nid0] || curNation().name} lost ${nLost} unbased air unit(s)!`);
+        }
         aiBusy = false;
         renderAll();
         if (logs.length > 0 && !state.options.autoCloseAI && Object.values(state.nations).some(x => x.human)) {
-          showComputerLogModal(curNationId(), logs, advanceTurn);
+          showComputerLogModal(nid0, logs, advanceTurn);
         } else {
           advanceTurn();
         }
@@ -2012,7 +2058,7 @@
     let remFac = t.factories - t.unitsBuilt;
     let remRP = Math.round(n.resources);
     const hasPort = !!t.port && !!tileByCode[t.port];
-    const portBlocked = hasPort && enemyUnitsOf(tileByCode[t.port], n.id).some(u => UNITS[u.code].cls === 'sea');
+    const portBlocked = hasPort && visibleEnemyUnitsOf(tileByCode[t.port], n.id).some(u => UNITS[u.code].cls === 'sea');
     const canBuildSea = hasPort && !portBlocked;
     const qty = Object.fromEntries(UNIT_ORDER.map(c => [c, 0]));
     let selected = 'INF';
@@ -2238,7 +2284,8 @@
   function showUnitListModal(code) {
     const t = tileByCode[code || selectedCode];
     if (!t) return;
-    const rows = t.units.map(u => `<tr><td><img src="${state.nations[u.nation].flag}" style="width:22px;height:13px;vertical-align:middle;margin-right:4px;" />${state.nations[u.nation].name}</td><td><img src="${spriteFor(u.nation, u.code)}" style="width:16px;height:16px;vertical-align:middle;margin-right:4px;" />${UNITS[u.code].name}</td><td class="num">${u.count}</td><td class="num">${u.move}</td><td>${u.active ? 'Active' : 'Reserve'}</td></tr>`).join('');
+    const nid = curNationId();
+    const rows = t.units.filter(u => isUnitVisibleTo(u, nid)).map(u => `<tr><td><img src="${state.nations[u.nation].flag}" style="width:22px;height:13px;vertical-align:middle;margin-right:4px;" />${state.nations[u.nation].name}</td><td><img src="${spriteFor(u.nation, u.code)}" style="width:16px;height:16px;vertical-align:middle;margin-right:4px;" />${UNITS[u.code].name}</td><td class="num">${u.count}</td><td class="num">${u.move}</td><td>${u.active ? 'Active' : 'Reserve'}</td></tr>`).join('');
     openModal(`Unit List — ${t.name}`, rows ? `<table class="ww-table"><tr><th>Nation</th><th>Unit</th><th class="num">Qty</th><th class="num">Move</th><th>Status</th></tr>${rows}</table>` : '<div>No units in this zone.</div>', [
       { label: 'Close', primary: true, onClick: closeModal },
     ]);
