@@ -329,10 +329,9 @@ html, body {
 }
 .z-row {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 0px;
+  flex-wrap: wrap;
+  gap: 1px 0px;
   align-items: flex-start;
-  overflow: hidden;
 }
 .icon-stack {
   display: flex;
