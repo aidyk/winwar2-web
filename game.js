@@ -1294,10 +1294,10 @@
     lookahead: 1,
   };
   const AI_PROFILES = {
-    easy:   { ...AI_BASE_POLICY, label: 'Easy',   searchPlies: 1, mcTrials: 6,  beamWidth: 2, useCoord: false },
-    normal: { ...AI_BASE_POLICY, label: 'Normal', searchPlies: 3, mcTrials: 10, beamWidth: 3, useCoord: true  },
-    hard:   { ...AI_BASE_POLICY, label: 'Hard',   searchPlies: 5, mcTrials: 14, beamWidth: 4, useCoord: true  },
-    master: { ...AI_BASE_POLICY, label: 'Master', searchPlies: 7, mcTrials: 20, beamWidth: 5, useCoord: true  },
+    easy:   { ...AI_BASE_POLICY, label: 'Easy',   searchPlies: 1,  mcTrials: 4,  beamWidth: 1, useCoord: false },
+    normal: { ...AI_BASE_POLICY, label: 'Normal', searchPlies: 5,  mcTrials: 10, beamWidth: 3, useCoord: true  },
+    hard:   { ...AI_BASE_POLICY, label: 'Hard',   searchPlies: 10, mcTrials: 16, beamWidth: 5, useCoord: true  },
+    master: { ...AI_BASE_POLICY, label: 'Master', searchPlies: 15, mcTrials: 24, beamWidth: 7, useCoord: true  },
   };
 
   function aiCfg() {
@@ -1869,10 +1869,14 @@
           best = { dst, kamikaze: true }; bestScore = 9999; return;
         }
         if (cfg.mcTrials > 0) {
-          const sim = aiSimBattleEV(nid, ftrs, enemies, dst, {}, Math.min(12, cfg.mcTrials));
-          // Strictly avoid RP-losing Fighter strikes (e.g. FTR vs huge INF stack)!
-          if (sim.evRP >= (cfg.lookahead >= 1 ? 1.5 : 0.2) || (sim.winProb >= 0.72 && sim.evRP >= -1.0)) {
-            const sc = sim.evRP * 2.0 + sim.winProb * 6 + (dst.kind === 'sea' ? 2 : 0);
+          const sim = aiSimBattleEV(nid, ftrs, enemies, dst, {}, Math.min(20, cfg.mcTrials));
+          if (sim.evRP >= 0.5 || (sim.winProb >= 0.72 && sim.evRP >= -1.0)) {
+            let sc = sim.evRP * 2.0 + sim.winProb * 6 + (dst.kind === 'sea' ? 2 : 0);
+            // Deeper levels value air strikes that unlock high-value frontline breakthroughs
+            if (cfg.searchPlies > 1 && dst.kind === 'land') {
+              const frontBonus = (dst.value * 0.9 + dst.factories * 1.1) * Math.min(1, sim.defLossRP / 12);
+              sc += frontBonus * (cfg.searchPlies / 10);
+            }
             if (sc > bestScore) { bestScore = sc; best = { dst, kamikaze: false }; }
           }
         } else {
@@ -2188,30 +2192,55 @@
     addInf(bestAl.i, alInc * alMult * 0.40);
   }
 
-  // Pick and apply the best immediate mini-board move for `activeSide`
-  function aiMiniGreedyMove(mb, activeSide, allowNeutrals) {
-    let bestS = -1, bestD = -1, bestGain = -99999;
-    const base = aiEvalMini(mb, activeSide);
-    const checked = new Set();
-    for (let i = 0; i < mb.nodes.length; i++) {
-      const s = mb.nodes[i];
-      if (s.side !== activeSide || s.rp < 4) continue;
-      for (let k = 0; k < s.adj.length; k++) {
-        const j = s.adj[k];
-        const d = mb.nodes[j];
-        if (d.side === activeSide) continue;
-        if (d.side === 'neutral' && (!allowNeutrals || d.val < 3)) continue;
-        const key = i * 256 + j;
-        if (checked.has(key)) continue;
-        checked.add(key);
-        // Quick tactical filter (avoid obviously empty probes)
-        if (d.rp > 0 && s.atkP * 0.9 < d.defP * 0.45) continue;
-        const sim = aiCloneMini(mb);
-        aiFastMiniMove(sim, i, j, s.cap ? 0.65 : 0.85);
-        const g = aiEvalMini(sim, activeSide) - base;
-        if (g > bestGain) { bestGain = g; bestS = i; bestD = j; }
+  // Build local frontline focus set (tiles within BFS radius `rad` of `centerIdx`) so rollouts
+  // measure the actual contested theater instead of unrelated noise on the other side of the map.
+  function aiMiniFocusSet(mb, centerIdx, rad = 2) {
+    const dist = new Int8Array(mb.nodes.length);
+    dist.fill(-1);
+    const q = [centerIdx];
+    dist[centerIdx] = 0;
+    const set = new Set([centerIdx]);
+    for (let h = 0; h < q.length; h++) {
+      const u = q[h];
+      if (dist[u] >= rad) continue;
+      const adj = mb.nodes[u].adj;
+      for (let k = 0; k < adj.length; k++) {
+        const v = adj[k];
+        if (dist[v] === -1) {
+          dist[v] = dist[u] + 1;
+          q.push(v);
+          set.add(v);
+        }
       }
     }
+    return set;
+  }
+
+  // Pick and apply the best immediate mini-board move for `activeSide`, prioritizing `focusSet`!
+  function aiMiniGreedyMove(mb, activeSide, allowNeutrals, focusSet = null) {
+    let bestS = -1, bestD = -1, bestGain = -99999;
+    const base = aiEvalMini(mb, activeSide);
+    const tryScope = (useFocus) => {
+      for (let i = 0; i < mb.nodes.length; i++) {
+        const s = mb.nodes[i];
+        if (s.side !== activeSide || s.rp < 4) continue;
+        if (useFocus && focusSet && !focusSet.has(i)) continue;
+        for (let k = 0; k < s.adj.length; k++) {
+          const j = s.adj[k];
+          if (useFocus && focusSet && !focusSet.has(j)) continue;
+          const d = mb.nodes[j];
+          if (d.side === activeSide) continue;
+          if (d.side === 'neutral' && (!allowNeutrals || d.val < 3)) continue;
+          if (d.rp > 0 && s.atkP * 0.95 < d.defP * 0.42) continue;
+          const sim = aiCloneMini(mb);
+          aiFastMiniMove(sim, i, j, s.cap ? 0.65 : 0.85);
+          const g = aiEvalMini(sim, activeSide) - base;
+          if (g > bestGain) { bestGain = g; bestS = i; bestD = j; }
+        }
+      }
+    };
+    if (focusSet) tryScope(true);
+    if (bestS < 0) tryScope(false);
     if (bestS >= 0 && bestGain > 0.2) {
       aiFastMiniMove(mb, bestS, bestD, mb.nodes[bestS].cap ? 0.65 : 0.85);
       return true;
@@ -2219,16 +2248,17 @@
     return false;
   }
 
-  // Alternating N-ply rollout: after our candidate action is applied to `mb`, simulate plies 2..maxPlies
-  // (alternating opponent/self responses + compounding income every 2 plies!).
-  function aiRolloutNPly(mb, mySide, maxPlies, deadlineMs) {
+  // Alternating N-ply frontline-focused rollout: plies 2..maxPlies (1 / 5 / 10 / 15-ply)
+  // Compound territory income + US/USSR commitment ramp every 2 plies (1 full round).
+  function aiRolloutNPly(mb, mySide, maxPlies, focusIdx, deadlineMs) {
     if (maxPlies <= 1) return aiEvalMini(mb, mySide);
     const enSide = mySide === 'axis' ? 'allies' : 'axis';
     const sim = aiCloneMini(mb);
+    const focusSet = (focusIdx !== undefined && focusIdx >= 0) ? aiMiniFocusSet(sim, focusIdx, 2) : null;
     for (let p = 2; p <= maxPlies; p++) {
       if (Date.now() > deadlineMs) break;
       const active = (p % 2 === 0) ? enSide : mySide;
-      aiMiniGreedyMove(sim, active, active === 'axis');
+      aiMiniGreedyMove(sim, active, active === 'axis', focusSet);
       if (p % 2 === 0) aiMiniCompoundIncome(sim);
       const val = aiEvalMini(sim, mySide);
       if (val >= 999 || val <= -999) return val;
@@ -2360,7 +2390,7 @@
         let refined = winOrProg * c.terrGain + sim.evRP * 1.8 + (c.defGroups.length === 0 ? 18 : 0);
         if (c.hasBlitzArm && sim.winProb >= 0.75) refined += 8;
 
-        // Add genuine N-ply rollout delta (compounds territory income + enemy reply + follow-ups!)
+        // Add genuine local-front N-ply rollout delta (compounds income, commitment, replies, and follow-ups!)
         if (baseMini && cfg.searchPlies > 1 && Date.now() < deadlineMs) {
           const mb = aiCloneMini(baseMini);
           const di = mb.idxByCode[c.dst.code];
@@ -2369,9 +2399,9 @@
               const si = mb.idxByCode[b.code];
               if (si !== undefined) aiFastMiniMove(mb, si, di, b.tile.cap ? 0.65 : 0.85);
             });
-            const rollDelta = aiRolloutNPly(mb, mySide, cfg.searchPlies, deadlineMs) - baseRoll;
-            // Weight rollout delta progressively with depth so deeper lookahead genuinely drives decisions
-            refined += rollDelta * (cfg.searchPlies >= 5 ? 0.55 : 0.35);
+            const rollDelta = aiRolloutNPly(mb, mySide, cfg.searchPlies, di, deadlineMs) - baseRoll;
+            // Deeper lookahead lets the simulated multi-round outcome dominate immediate RP trades!
+            refined = refined * 0.30 + rollDelta * 1.45;
           }
         }
 
@@ -2560,9 +2590,17 @@
         const enemies = visibleEnemyUnitsOf(dst, nid);
         if (!enemies.length) return;
         if (cfg.mcTrials > 0) {
-          const sim = aiSimBattleEV(nid, sea, enemies, dst, {}, Math.min(10, cfg.mcTrials));
-          const sc = sim.evRP * 1.4 + sim.winProb * 6 + (Math.random() - 0.5) * (randAmp * 0.25);
-          if (sc > bestScore && (sim.winProb >= 0.45 || sim.evRP > 2.5)) { bestScore = sc; target = dst; }
+          const sim = aiSimBattleEV(nid, sea, enemies, dst, {}, Math.min(20, cfg.mcTrials));
+          let sc = sim.evRP * 1.4 + sim.winProb * 6;
+          // Deeper levels prioritize sea control adjacent to valuable enemy coasts/ports
+          if (cfg.searchPlies > 1) {
+            const coastVal = dst.adjacent.reduce((sum, c) => {
+              const l = tileByCode[c];
+              return sum + (l && l.kind === 'land' && isHostile(nid, l.nation) ? l.value : 0);
+            }, 0);
+            sc += coastVal * 0.35 * (cfg.searchPlies / 10);
+          }
+          if (sc > bestScore && (sim.winProb >= 0.45 || sim.evRP > 2.0)) { bestScore = sc; target = dst; }
         } else {
           const enP = aiExpectedPower(enemies, false, sea);
           const sc = (myP - enP * 0.9) + (Math.random() - 0.5) * randAmp;
@@ -3080,7 +3118,7 @@
                   - Air Strike &amp; Kamikaze stay strictly same-cell, and require &amp; spend <code>1</code> move point (prevents infinite strikes per turn).<br />
                   - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code> &amp; captured factories unusable same turn (<code>seg2:0x22a0</code>), <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, Event <code>P</code> winter halve hook (<code>seg2:0x0a06</code>), Event <code>F</code> double blockade hook (<code>seg1:0x2a94</code>), AA fire <code>Random(100)≤aaGuns</code> (<code>seg2:0x1c17</code>), Shore Bombardment <code>Random(100)≤10</code> per BTL per enemy land unit (<code>seg2:0x3714</code>), Strategic Bombing <code>Random(3)</code> dmg + <code>fac/100</code>, <code>aa/50</code>, <code>strip/50</code> (<code>seg2:0x328c</code>), Submarine port blockade <code>Random(100)&gt;50</code> for <code>1</code> RP/SUB (<code>seg1:0x2950</code>), US/USSR commitment ramp <code>round(50*axis/start)-(10|15)+Random(5)</code> (<code>seg1:0x2770</code>), Atomic Research <code>+1/step</code> (reset each turn, unlock <code>&gt;10</code>, <code>seg6:0x3c4a</code>/<code>seg3:0x1150</code>), Atomic Bomb <code>Random(3)+2</code> value loss only (<code>seg6:0x3b76</code>), all 114 tiles &amp; starting units match <code>TFRMMAIN.dfm</code>.<br /><br />
                   <em>Approximations &amp; Not Yet Ported:</em><br />
-                  - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy 1-ply</code> / <code>Normal 3-ply</code> / <code>Hard 5-ply</code> / <code>Master 7-ply</code>): removed all policy/feature differences between levels — every AI shares the exact same economy, rules, Stealth Submarines visibility, and special abilities. Only search depth (<code>1/3/5/7-ply</code> alternating mini-board rollout with compounding territory income &amp; US/USSR commitment ramp), MC battle trials, beam width, and coordinated multi-stack assaults differ.<br />
+                  - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy 1-ply</code> / <code>Normal 5-ply</code> / <code>Hard 10-ply</code> / <code>Master 15-ply</code>): removed all policy/feature differences between levels — every AI shares the exact same economy, rules, Stealth Submarines visibility, and special abilities. Only frontline-focused search depth (<code>1/5/10/15-ply</code> alternating mini-board rollout with compounding territory income &amp; US/USSR commitment ramp), air/naval strategic depth scoring, MC battle trials, beam width, and coordinated multi-stack assaults differ.<br />
                   - Approximate constants: move cost <code>floor(units/12)</code>, amphibious cap <code>20</code> rounds.<br />
                   - Not wired yet: minor events <code>4,5,6,9,A,B,F,G,H,I,K,N,P,Q</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
                 </div>
@@ -3147,9 +3185,9 @@
           AI Strength:
           <select id="ng-ai" style="font-family:inherit;font-size:11px;">
             <option value="easy">Easy (1-ply)</option>
-            <option value="normal" selected>Normal (3-ply)</option>
-            <option value="hard">Hard (5-ply)</option>
-            <option value="master">Master (7-ply)</option>
+            <option value="normal" selected>Normal (5-ply)</option>
+            <option value="hard">Hard (10-ply)</option>
+            <option value="master">Master (15-ply)</option>
           </select>
         </label>
         <button type="button" class="win-btn" id="ng-ai-help" title="Compare AI difficulty levels" style="padding:1px 6px;font-weight:bold;margin-left:-8px;">?</button>
@@ -3802,10 +3840,10 @@
     const header = keys.map(k => `<th class="${thCls(k)}">${AI_PROFILES[k].label}</th>`).join('');
     const body = rows.map(([label, ...cells]) => `<tr><td>${label}</td>${cells.join('')}</tr>`).join('');
     const note = compact
-      ? `<div style="font-size:10px;color:#222;margin-top:5px;line-height:1.3;"><strong>Pure search-depth scaling (NO handicaps):</strong> Every AI level shares the exact same RP, unit costs, rules, economy, Stealth Submarines visibility, and special abilities (bombing, bombard, amphibious, sub blockade, Kamikaze, atomic, grants). Only lookahead depth (<strong>1 / 3 / 5 / 7-ply</strong>), MC precision, beam width, and multi-stack coordination differ.</div>`
+      ? `<div style="font-size:10px;color:#222;margin-top:5px;line-height:1.3;"><strong>Pure search-depth scaling (NO handicaps):</strong> Every AI level shares the exact same RP, unit costs, rules, economy, Stealth Submarines visibility, and special abilities (bombing, bombard, amphibious, sub blockade, Kamikaze, atomic, grants). Only lookahead depth (<strong>1 / 5 / 10 / 15-ply</strong>), MC precision, beam width, and multi-stack coordination differ.</div>`
       : `<div class="note-box">
           <strong>Zero Handicaps &amp; Identical Policy:</strong> Every AI level uses the exact same RP income, unit costs, combat rules, infrastructure/economy logic, special abilities (bombing, bombard, amphibious, sub blockade, Kamikaze, atomic, ally grants), neutral-attack rules, and <strong>Stealth Submarines</strong> visibility.<br />
-          <strong>Pure Search-Depth Scaling (1 / 3 / 5 / 7-ply):</strong> Deeper levels run an alternating mini-board rollout (our move → enemy reply → our follow-up → compounding territory income &amp; US/USSR commitment ramp) to maximize long-term Win Probability.<br />
+          <strong>Pure Search-Depth Scaling (1 / 5 / 10 / 15-ply):</strong> Deeper levels run a frontline-focused alternating mini-board rollout (radius-2 contested theater + compounding territory income &amp; US/USSR commitment ramp) plus deeper air/naval target value scoring.<br />
           <strong>Side Sliders (New Game Options):</strong> <strong>Production</strong> (<code>0.25–3.00</code>) and <strong>Randomness</strong> (<code>0–20</code>) remain available separately if you want explicit handicaps.
         </div>`;
     return `${compact ? '' : note}<table class="ww-table"${compact ? ' style="font-size:10px;"' : ''}><tr><th>Search Capability</th>${header}</tr>${body}</table>${compact ? note : ''}`;
