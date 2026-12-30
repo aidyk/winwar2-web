@@ -2122,10 +2122,10 @@
     const ux2 = Math.min(sea.x + sea.w, Math.max(...landOverlaps.map(l => l.x + l.w)));
     const uy2 = Math.min(sea.y + sea.h, Math.max(...landOverlaps.map(l => l.y + l.h)));
     const cands = [
-      { top: 12, left: 2, w: sea.w - 4, h: uy1 - sea.y - 14 },                      // above island
-      { top: uy2 - sea.y + 2, left: 2, w: sea.w - 4, h: (sea.y + sea.h) - uy2 - 4 }, // below island
-      { top: 12, left: 2, w: ux1 - sea.x - 4, h: sea.h - 14 },                       // left of island
-      { top: 12, left: ux2 - sea.x + 2, w: (sea.x + sea.w) - ux2 - 4, h: sea.h - 14 }, // right of island
+      { top: 12, left: 2, w: sea.w - 6, h: uy1 - sea.y - 14 },                      // above island
+      { top: uy2 - sea.y + 2, left: 2, w: sea.w - 6, h: (sea.y + sea.h) - uy2 - 6 }, // below island
+      { top: 12, left: 2, w: ux1 - sea.x - 6, h: sea.h - 14 },                       // left of island
+      { top: 12, left: ux2 - sea.x + 2, w: (sea.x + sea.w) - ux2 - 6, h: sea.h - 14 }, // right of island
     ].filter(r => r.w >= 40 && r.h >= 34);
     if (!cands.length) return null;
     cands.sort((a, b) => (b.w * b.h) - (a.w * a.h));
