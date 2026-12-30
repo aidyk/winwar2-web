@@ -36,8 +36,15 @@
     bgm.preload = 'auto';
   }
 
+  const lastSfxAt = {};
+  let aiSilent = false;
+  const seaSafeRectCache = {};
+
   function playSfx(name) {
-    if (!state || !state.options.sound) return;
+    if (!state || !state.options.sound || aiSilent) return;
+    const now = Date.now();
+    if (lastSfxAt[name] && now - lastSfxAt[name] < 60) return;
+    lastSfxAt[name] = now;
     const a = SND[name];
     if (!a) return;
     try {
@@ -216,6 +223,7 @@
 
   function setMsg(txt) {
     state.msg = txt;
+    if (aiSilent) return;
     const el = document.getElementById('sb-msg');
     if (el) el.textContent = txt;
   }
@@ -679,7 +687,7 @@
         }
         cleanupTile(src); cleanupTile(dst);
         actionMode = null;
-        renderAll();
+        if (!aiSilent) renderAll();
         if (state.nations[natId].human) showCombatModal(res, src.name, dst.name);
       };
       if (neutralDef.length > 0) {
@@ -802,7 +810,7 @@
         res.notes.push(`${sunkTot} embarked land unit(s) lost with sunk Transport(s)!`);
       }
       actionMode = null;
-      renderAll();
+      if (!aiSilent) renderAll();
       if (state.nations[natId].human) showCombatModal(res, src.name, dst.name);
       return;
     }
@@ -824,7 +832,7 @@
     actionMode = null;
     playSfx('goodmov');
     setMsg(`Moved ${unitTotal} unit(s) to ${dst.name}.` + (carriedCount ? ` (carried ${carriedCount} embarked)` : '') + (aaLost ? ` (AA shot down ${aaLost} air!)` : ''));
-    renderAll();
+    if (!aiSilent) renderAll();
   }
 
   function detachMoving(src, list) {
@@ -2001,14 +2009,18 @@
     const adj = NATION_ADJ[nid] || n.name;
     const cfg = aiCfg();
     aiLog = [];
-
-    aiDoEconomy(nid, cfg);
-    aiDoBombard(nid, cfg, adj, aiLog);
-    aiDoTransportOps(nid, cfg, adj, aiLog);
-    aiDoLandOps(nid, cfg, adj, aiLog);
-    aiDoNavalOps(nid, cfg, adj, aiLog);
-    aiDoAirOps(nid, cfg, adj, aiLog);
-
+    const prevSilent = aiSilent;
+    aiSilent = true;
+    try {
+      aiDoEconomy(nid, cfg);
+      aiDoBombard(nid, cfg, adj, aiLog);
+      aiDoTransportOps(nid, cfg, adj, aiLog);
+      aiDoLandOps(nid, cfg, adj, aiLog);
+      aiDoNavalOps(nid, cfg, adj, aiLog);
+      aiDoAirOps(nid, cfg, adj, aiLog);
+    } finally {
+      aiSilent = prevSilent;
+    }
     return aiLog;
   }
 
@@ -2109,13 +2121,14 @@
     }
   }
 
-  // Compute the largest non-overlapping open-water strip inside a sea zone that encloses land islands
+  // Compute the largest non-overlapping open-water strip inside a sea zone that encloses land islands (cached!)
   function computeSeaSafeRect(sea) {
+    if (Object.prototype.hasOwnProperty.call(seaSafeRectCache, sea.code)) return seaSafeRectCache[sea.code];
     const landOverlaps = state.tiles.filter(l => {
       if (l.kind !== 'land') return false;
       return sea.x < l.x + l.w && sea.x + sea.w > l.x && sea.y < l.y + l.h && sea.y + sea.h > l.y;
     });
-    if (!landOverlaps.length) return null;
+    if (!landOverlaps.length) { seaSafeRectCache[sea.code] = null; return null; }
     // Build candidate free strips relative to sea (top, bottom, left, right around the union bbox)
     const ux1 = Math.max(sea.x, Math.min(...landOverlaps.map(l => l.x)));
     const uy1 = Math.max(sea.y, Math.min(...landOverlaps.map(l => l.y)));
@@ -2127,8 +2140,9 @@
       { top: 12, left: 2, w: ux1 - sea.x - 6, h: sea.h - 14 },                       // left of island
       { top: 12, left: ux2 - sea.x + 2, w: (sea.x + sea.w) - ux2 - 6, h: sea.h - 14 }, // right of island
     ].filter(r => r.w >= 40 && r.h >= 34);
-    if (!cands.length) return null;
+    if (!cands.length) { seaSafeRectCache[sea.code] = null; return null; }
     cands.sort((a, b) => (b.w * b.h) - (a.w * a.h));
+    seaSafeRectCache[sea.code] = cands[0];
     return cands[0];
   }
 
@@ -2241,7 +2255,9 @@
       if (selPortCode === t.code) {
         html += `<img class="z-anchor" src="assets/imAnchor.png" alt="Port" />`;
       }
-      targets.forEach(z => { z.innerHTML = html; });
+      targets.forEach(z => {
+        if (z._lastHtml !== html) { z.innerHTML = html; z._lastHtml = html; }
+      });
     });
 
     document.getElementById('map-scroll').classList.toggle('moving-mode', !!actionMode || selActive.length > 0);
