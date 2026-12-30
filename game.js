@@ -89,9 +89,16 @@
   }
 
   // --- State initialization ---
+  // Binary-verified in winwar2.exe seg1:0x060c..0x074b (UnitCost + Events 9/A/B)
   function unitCost(nationId, code) {
     const ut = UNITS[code];
-    return (ut.costBy && ut.costBy[nationId] !== undefined) ? ut.costBy[nationId] : ut.cost;
+    let c = (ut.costBy && ut.costBy[nationId] !== undefined) ? ut.costBy[nationId] : ut.cost;
+    if (state) {
+      if (state.activeEventId === '9' && nationId === 'UK') c *= 2;
+      if (state.activeEventId === 'A' && nationId === 'RUS') c = Math.trunc(c / 2);
+      if (state.activeEventId === 'B' && nationId === 'RUS') c *= 3;
+    }
+    return Math.max(1, c);
   }
   function unitMove(nationId, code) {
     let mv = UNITS[code].move;
@@ -101,15 +108,27 @@
     }
     return mv;
   }
+  // Binary-verified in winwar2.exe seg1:0x09b3..0x0a78 (UnitAtk + Event D + Event Q CODES.BMP)
   function unitAtk(nationId, code) {
     let atk = UNITS[code].atk;
     if (state && nationId === 'GER' && code === 'FTR' && state.gerFtrBonus) atk += 10;
+    if (state && nationId === 'USA' && state.usaCodeBonus && UNITS[code].cls === 'sea') atk += 10;
     return atk;
   }
+  // Binary-verified in winwar2.exe seg1:0x0af5..0x0bba (UnitDef + Event D + Event Q CODES.BMP)
   function unitDef(nationId, code) {
     let def = UNITS[code].def;
     if (state && nationId === 'GER' && code === 'FTR' && state.gerFtrBonus) def += 10;
+    if (state && nationId === 'USA' && state.usaCodeBonus && UNITS[code].cls === 'sea') def += 10;
     return def;
+  }
+  // Binary-verified in winwar2.exe seg2:0x1eb0..0x1ef6 & seg2:0x1b31 (100.0f)
+  function calcMoveCost(moving, natId) {
+    let sum = 0;
+    for (const u of moving) {
+      if (u.count > 0) sum += unitCost(natId, u.code) * u.count;
+    }
+    return +(sum / 100).toFixed(4);
   }
 
   function makeInitialState(cfg) {
@@ -169,6 +188,9 @@
       vichyFrance: false,
       gerFtrBonus: false,
       gerBomBonus: false,
+      usaCodeBonus: false,
+      v2Rockets: false,
+      englandBombedThisRound: 0,
       ussrNoNeutrals: false,
       activeEventId: null,
       axisStartScore: tiles.reduce((s, t) => s + (t.kind === 'land' && nations[t.nation]?.side === 'axis' ? (t.origValue > 0 ? t.origValue : t.value) : 0), 0),
@@ -264,17 +286,10 @@
     let gross = 0, bombRepair = 0, blockaded = 0;
 
     state.tiles.forEach(t => {
-      if (t.kind !== 'land') return;
-      let contributes = (t.nation === nid);
-      let vichyShare = 1.0;
-      const gerHoldsFrance = tileByCode.FRA && tileByCode.FRA.nation === 'GER';
-      if (state.vichyFrance && gerHoldsFrance && t.nation === 'FRA') {
-        if (nid === 'GER') { contributes = true; vichyShare = 0.5; }
-        else if (nid === 'FRA') { vichyShare = 0.5; }
-      }
-      if (!contributes) return;
-
-      let v = t.value * mult * n.commit * vichyShare;
+      if (t.kind !== 'land' || t.nation !== nid) return;
+      let v = t.value * mult * n.commit;
+      // Event N (SYRIA.BMP, seg1:0x28b5): doubles French tile production this turn
+      if (state.activeEventId === 'N' && nid === 'FRA') v += t.value;
       if (t.bombDamage > 0) {
         const rep = Math.min(v, t.bombDamage);
         bombRepair += rep;
@@ -297,16 +312,23 @@
         }
       }
       gross += Math.max(0, v);
-      if (t.nation === nid) {
-        t.unitsBuilt = 0;
-        t.bombarded = false;
-      }
+      t.unitsBuilt = 0;
+      t.bombarded = false;
     });
-    // Event F (UBOAT.BMP, seg1:0x2a94..0x2abb): doubles total blockaded RP for Allied nations
-    if (state.activeEventId === 'F' && n.side === 'allies') {
+    // Event G (UBOAT.BMP, seg1:0x2a94..0x2abb): doubles total blockaded RP for Allied nations
+    if (state.activeEventId === 'G' && n.side === 'allies') {
       const extraBl = Math.min(Math.floor(gross), blockaded);
       blockaded += extraBl;
       gross -= extraBl;
+    }
+    // Binary-verified in winwar2.exe seg1:0x2b28..0x2b9f:
+    // Vichy France transfers 50% of France's net post-repair/post-blockade production to Germany
+    // (stops double-repairing FRA bomb damage during GER's turn).
+    const gerHoldsFrance = tileByCode.FRA && tileByCode.FRA.nation === 'GER';
+    if (nid === 'FRA' && state.vichyFrance && gerHoldsFrance) {
+      const vichyTax = Math.floor(gross / 2);
+      gross -= vichyTax;
+      state.nations.GER.resources = +(state.nations.GER.resources + vichyTax).toFixed(2);
     }
 
     // Reset units for this nation
@@ -320,11 +342,11 @@
       });
     });
 
-    const prev = Math.round(n.resources);
+    const prev = +n.resources.toFixed(2);
     const granted = Math.round(n.grantedPending || 0);
     n.grantedPending = 0;
     const netProd = Math.round(gross);
-    n.resources = Math.max(0, prev + netProd + granted);
+    n.resources = Math.max(0, +(prev + netProd + granted).toFixed(2));
     n.turnStartResources = Math.round(n.resources);
     n.atomicSpentThisTurn = 0;
 
@@ -501,20 +523,19 @@
     const defLosses = {};
     const notes = [];
 
-    function hitProb(attNatId, attCode, defNatId, defCode, isAttacker) {
-      const uA = UNITS[attCode], uD = UNITS[defCode];
-      let val = isAttacker ? unitAtk(attNatId, attCode) : unitDef(defNatId, defCode);
-      // Land units attacking OR defending against Air units: halved!
-      if (isAttacker && uA.cls === 'land' && uD.cls === 'air') val *= 0.5;
-      if (!isAttacker && uD.cls === 'land' && uA.cls === 'air') val *= 0.5;
-      // Attacking submarines is halved, EXCEPT when attacked by another Submarine!
-      if (isAttacker && defCode === 'SUB' && attCode !== 'SUB') val *= 0.5;
-      // Kamikaze Fighters have DOUBLE attack strength (EVENTS['7'])
-      if (isAttacker && opts.kamikaze && attCode === 'FTR') val *= 2;
-      // Binary-verified in winwar2.exe seg2:0x0a06..0x0a49 (Event 'P' Russian Winter):
-      // Combat strength inside originally Soviet territories is halved!
-      if (state.activeEventId === 'P' && defTile.origNation === 'RUS') val *= 0.5;
-      return Math.max(1, Math.min(95, val));
+    // Binary-verified in winwar2.exe seg2:0x09c0..0x0a98 (DoShot):
+    // - Non-SUB shooting at SUB (attacking OR defending): halved (integer div 2)
+    // - Event P (WINTER.BMP) in origNation === 'RUS' zones: halved (integer div 2)
+    // - Land unit shooting at Air unit (attacking OR defending): halved (integer div 2)
+    // - Hit roll: Random(100) <= str (no 95 cap)
+    function hitProb(shooterNatId, shooterCode, targetNatId, targetCode, isAttacker) {
+      const uS = UNITS[shooterCode], uT = UNITS[targetCode];
+      let val = isAttacker ? unitAtk(shooterNatId, shooterCode) : unitDef(shooterNatId, shooterCode);
+      if (targetCode === 'SUB' && shooterCode !== 'SUB') val = Math.trunc(val / 2);
+      if (state.activeEventId === 'P' && defTile.origNation === 'RUS') val = Math.trunc(val / 2);
+      if (uS.cls === 'land' && uT.cls === 'air') val = Math.trunc(val / 2);
+      if (isAttacker && opts.kamikaze && shooterCode === 'FTR') val *= 2;
+      return Math.max(1, val);
     }
 
     function pickTarget(shooterCode, pool, isKamikaze) {
@@ -539,7 +560,7 @@
       const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
       const tgt = pickTarget('SUB', tgs, false);
       if (!tgt) return;
-      if (Math.random() * 100 < hitProb(a.nation, 'SUB', tgt.nation, tgt.code, true)) {
+      if (Math.floor(Math.random() * 100) <= hitProb(a.nation, 'SUB', tgt.nation, tgt.code, true)) {
         tgt.dead = true;
         tgt.subKill = true;
         subKills++;
@@ -554,7 +575,7 @@
       const tgs = dList.filter(d => !d.dead && !(opts.amphibious && UNITS[d.code].cls === 'sea'));
       const tgt = pickTarget(a.code, tgs, opts.kamikaze);
       if (!tgt) return;
-      if (Math.random() * 100 < hitProb(a.nation, a.code, tgt.nation, tgt.code, true)) {
+      if (Math.floor(Math.random() * 100) <= hitProb(a.nation, a.code, tgt.nation, tgt.code, true)) {
         tgt.dead = true;
         defLosses[tgt.code] = (defLosses[tgt.code] || 0) + 1;
       }
@@ -570,7 +591,7 @@
       const tgs = aList.filter(a => !a.dead);
       const tgt = pickTarget(d.code, tgs, false);
       if (!tgt) return;
-      if (Math.random() * 100 < hitProb(tgt.nation, tgt.code, d.nation, d.code, false)) {
+      if (Math.floor(Math.random() * 100) <= hitProb(d.nation, d.code, tgt.nation, tgt.code, false)) {
         tgt.dead = true;
         attLosses[tgt.code] = (attLosses[tgt.code] || 0) + 1;
       }
@@ -700,10 +721,11 @@
       }
     }
 
-    // Check resource movement cost (tiny: ~1 RP per 10 units)
+    // Binary-verified in winwar2.exe seg2:0x1eb0..0x1ef6 & seg2:0x1b31 (100.0f):
+    // Movement RP cost = sum(unitCost * movingCount) / 100.0 (Real48 fractional RP).
     const unitTotal = moving.reduce((a, u) => a + u.count, 0);
-    const mvCost = Math.floor(unitTotal / 12);
-    state.nations[natId].resources = Math.max(0, state.nations[natId].resources - mvCost);
+    const mvCost = calcMoveCost(moving, natId);
+    state.nations[natId].resources = Math.max(0, +(state.nations[natId].resources - mvCost).toFixed(4));
 
     const movingArr = detachMoving(src, moving);
     const carriedArr = [];
@@ -888,7 +910,8 @@
 
   // Binary-verified in winwar2.exe seg2:0x328c..0x33c0:
   // Per bomber: dmg += Random(3); fac if Random(100) < factories; aa if Random(50) < aaGuns; strip if Random(50) < airStrips.
-  function rollStrategicBomb(tile, nB) {
+  // Event K (B17.BMP, seg6:0x333b & seg2:0x337b): doubles Allied bombing dmg only.
+  function rollStrategicBomb(tile, nB, attNatId = null) {
     let dmg = 0, facLost = 0, aaLost = 0, stripLost = 0;
     for (let i = 0; i < nB; i++) {
       dmg += Math.floor(Math.random() * 3);
@@ -896,10 +919,13 @@
       if (Math.floor(Math.random() * 50) < tile.aaGuns) aaLost++;
       if (Math.floor(Math.random() * 50) < tile.airStrips) stripLost++;
     }
+    const isAlliedB17 = state.activeEventId === 'K' && attNatId && sideOf(attNatId) === 'allies';
+    if (isAlliedB17) dmg *= 2;
     facLost = Math.min(tile.factories, facLost);
     aaLost = Math.min(tile.aaGuns, aaLost);
     stripLost = Math.min(tile.airStrips, stripLost);
     tile.bombDamage = +(tile.bombDamage + dmg).toFixed(1);
+    if (tile.code === 'ENG' && dmg > 0) state.englandBombedThisRound = (state.englandBombedThisRound || 0) + dmg;
     tile.factories -= facLost;
     tile.aaGuns -= aaLost;
     tile.airStrips -= stripLost;
@@ -922,8 +948,9 @@
       renderAll(); return;
     }
     const natId = curNationId();
-    const btls = src.units.filter(u => u.nation === natId && u.code === 'BTL' && !u.bombed && u.count > 0);
-    if (!btls.length) { showToast('No ready Battleships in this sea zone.'); actionMode = null; renderAll(); return; }
+    // Binary-verified in winwar2.exe seg6:0x1855: Shore Bombard fires active Battleships only.
+    const btls = src.units.filter(u => u.nation === natId && u.code === 'BTL' && u.active && !u.bombed && u.count > 0);
+    if (!btls.length) { showToast('No active ready Battleships in this sea zone.'); actionMode = null; renderAll(); return; }
     const enemyLand = dst.units.filter(u => isHostile(natId, u.nation) && UNITS[u.code].cls === 'land' && u.count > 0);
     if (!enemyLand.length) { showToast(`${dst.name} has no enemy land units to bombard.`); actionMode = null; renderAll(); return; }
 
@@ -948,7 +975,7 @@
     const nB = bmbs.reduce((a, u) => a + u.count, 0);
     if (!nB) { showToast('No ready Bombers in this zone.'); return; }
     bmbs.forEach(u => u.bombed = true);
-    const { dmg, extra } = rollStrategicBomb(t, nB);
+    const { dmg, extra } = rollStrategicBomb(t, nB, natId);
     playSfx('bomb');
     const msg = `Bombed ${t.name}: ${dmg} RP damage` + (extra.length ? `, destroyed: ${extra.join(', ')}` : '') + '!';
     setMsg(msg); showToast(msg, 3200);
@@ -1102,13 +1129,37 @@
     return `Turn ${turn}, ${s} ${y}`;
   }
 
+  function applyV2Rockets() {
+    // Binary-verified in winwar2.exe seg6:0x2564..0x25aa & seg6:0x2453..0x2495:
+    // After Germany's turn, if Event F (V2.BMP) has fired, ENG and FRA take Random(6)+1 bombing damage.
+    if (!state.v2Rockets) return;
+    const fra = tileByCode.FRA, eng = tileByCode.ENG;
+    if (fra && fra.nation === 'FRA') {
+      fra.bombDamage = +(fra.bombDamage + Math.floor(Math.random() * 6) + 1).toFixed(1);
+    }
+    if (eng && eng.nation === 'UK') {
+      eng.bombDamage = +(eng.bombDamage + Math.floor(Math.random() * 6) + 1).toFixed(1);
+    }
+  }
+
   function maybeQueueTurnEvent() {
     if (!state.seenEvents) state.seenEvents = {};
     if (!state.pendingEvent) state.pendingEvent = null;
+    const year = 1939 + Math.floor((Math.max(1, state.turn) - 1) / 4);
+    const isWinter = ((Math.max(1, state.turn) - 1) % 4) === 3;
     if (state.turn === 1 && !state.seenEvents['8']) {
       state.seenEvents['8'] = true;
       state.pendingEvent = { id: '8', prefix: '' };
       return;
+    }
+    // Binary-verified in winwar2.exe seg3:0x10d7: Winter (Event P) activates EVERY Winter turn!
+    if (isWinter) {
+      state.activeEventId = 'P';
+      if (!state.seenEvents['P']) {
+        state.seenEvents['P'] = true;
+        state.pendingEvent = { id: 'P', prefix: '' };
+        return;
+      }
     }
     if (state.turn === 2 && !state.seenEvents['2'] && tileByCode.GREE) {
       state.seenEvents['2'] = true;
@@ -1122,23 +1173,44 @@
       state.pendingEvent = { id: '3', prefix: '' };
       return;
     }
-    if (state.turn === 4 && !state.seenEvents['7']) {
+    if (state.turn >= 4 && !state.seenEvents['7']) {
       state.seenEvents['7'] = true;
       state.pendingEvent = { id: '7', prefix: '' };
       return;
     }
-    // Pool of historical flavor/bonus events once per game
-    const pool = ['J', 'L', 'M', 'O', 'D', 'E', 'F', 'G', 'K', 'N', 'P', 'Q'].filter(k => !state.seenEvents[k]);
+    if (isWinter) return;
+    // Binary-verified deterministic triggers (seg3:0x0f90..0x1105)
+    if (!state.seenEvents['9'] && (state.englandBombedThisRound || 0) > 0) {
+      state.seenEvents['9'] = true;
+      state.activeEventId = '9';
+      state.pendingEvent = { id: '9', prefix: '' };
+      return;
+    }
+    if (!state.seenEvents['A'] && state.nations.RUS.attackedByAxis) {
+      state.seenEvents['A'] = true;
+      state.activeEventId = 'A';
+      state.pendingEvent = { id: 'A', prefix: '' };
+      return;
+    }
+    // Pool of historical flavor/bonus events gated by original exe years
+    const pool = ['J', 'L', 'M', 'O', 'G', 'K', 'N', 'B'].filter(k => !state.seenEvents[k]);
+    if (year > 1939 && !state.seenEvents['E']) pool.push('E');
+    if (year > 1941 && !state.seenEvents['D']) pool.push('D');
+    if (year > 1942 && !state.seenEvents['Q']) pool.push('Q');
+    if (year > 1943 && !state.seenEvents['F']) pool.push('F');
     if (pool.length && Math.random() < 0.6) {
       const pick = pool[Math.floor(Math.random() * pool.length)];
       state.seenEvents[pick] = true;
-      // Apply simple authentic bonuses
+      // Apply authentic effects from winwar2.exe seg1/seg3/seg6
       if (pick === 'J') state.nations.IT.resources += 25;
       else if (pick === 'L') state.nations.GER.resources += 30;
       else if (pick === 'M') state.nations.FRA.resources += 30;
       else if (pick === 'O') state.nations.RUS.resources += 40;
       else if (pick === 'D') state.gerFtrBonus = true;
       else if (pick === 'E') state.gerBomBonus = true;
+      else if (pick === 'F') state.v2Rockets = true;
+      else if (pick === 'Q') state.usaCodeBonus = true;
+      else if (pick === 'B') state.ussrNoNeutrals = true;
       state.activeEventId = pick;
       state.pendingEvent = { id: pick, prefix: '' };
     }
@@ -1231,9 +1303,13 @@
   }
 
   function advanceTurn() {
+    const endingNid = curNationId();
+    // V-2 rockets strike England & France at the end of Germany's turn (seg6:0x2564)
+    if (endingNid === 'GER') applyV2Rockets();
     state.turnIdx = (state.turnIdx + 1) % TURN_ORDER.length;
     if (state.turnIdx === 0) {
       state.activeEventId = null;
+      state.englandBombedThisRound = 0;
       state.scores.push(snapshotScores());
       checkVictory();
       if (state.winner) { renderAll(); return; }
@@ -1281,7 +1357,7 @@
     }
   }
 
-  // --- Strategic AI: pure search-depth differentiation (1 / 3 / 5 / 7-ply) ---
+  // --- Strategic AI: pure search-depth differentiation (1 / 5 / 10 / 15-ply) ---
   // ALL levels share the EXACT same economy, unit costs, combat rules, visibility (Stealth Subs),
   // neutral thresholds, garrison logic, and special capabilities. ZERO handicaps or disabled features!
   const AI_BASE_POLICY = {
@@ -1327,12 +1403,18 @@
       else if (n.side === 'allies') sAllies += bonus;
     });
 
+    // Ongoing event & V-2 rocket awareness in win-rate eval
+    if (state.v2Rockets) {
+      if (tileByCode.ENG?.nation === 'UK') sAllies -= 3.5;
+      if (tileByCode.FRA?.nation === 'FRA') sAllies -= 3.5;
+    }
     state.tiles.forEach(t => {
       if (t.kind === 'land') {
         const sd = sideOf(t.nation);
         if (isMySide(sd)) {
           const n = state.nations[t.nation];
-          const effVal = Math.max(0, t.value - (t.bombDamage || 0) * 0.4) * (n ? n.commit : 1);
+          const nMult = (state.activeEventId === 'N' && t.nation === 'FRA') ? 2.0 : 1.0;
+          const effVal = Math.max(0, t.value * nMult - (t.bombDamage || 0) * 0.4) * (n ? n.commit : 1);
           let val = effVal * 2.1 + t.factories * 2.2 + t.airStrips * 0.65 + t.aaGuns * 0.35;
           if (sd === 'axis') sAxis += val;
           else sAllies += val;
@@ -1371,13 +1453,12 @@
     const aaGuns = (dstTile?.kind === 'land' && dstTile.aaGuns && isHostile(attNat, dstTile.nation)) ? dstTile.aaGuns : 0;
     const hitP = (aNat, aCode, dNat, dCode, isAtk) => {
       const uA = UNITS[aCode], uD = UNITS[dCode];
-      let v = isAtk ? unitAtk(aNat, aCode) : unitDef(dNat, dCode);
-      if (isAtk && uA.cls === 'land' && uD.cls === 'air') v *= 0.5;
-      if (!isAtk && uD.cls === 'land' && uA.cls === 'air') v *= 0.5;
-      if (isAtk && dCode === 'SUB' && aCode !== 'SUB') v *= 0.5;
-      if (isAtk && opts.kamikaze && aCode === 'FTR') v *= 2;
-      if (winterHalve) v *= 0.5;
-      return Math.max(1, Math.min(95, v));
+      let val = isAtk ? unitAtk(aNat, aCode) : unitDef(dNat, dCode);
+      if (dCode === 'SUB' && aCode !== 'SUB') val = Math.trunc(val / 2);
+      if (winterHalve) val = Math.trunc(val / 2);
+      if (uA.cls === 'land' && uD.cls === 'air') val = Math.trunc(val / 2);
+      if (isAtk && opts.kamikaze && aCode === 'FTR') val *= 2;
+      return Math.max(1, val);
     };
     const pickTgt = (sCode, pool, kami) => {
       if (!pool.length) return null;
@@ -1415,20 +1496,20 @@
           const a = aL[i]; if (a.dead || a.code !== 'SUB') continue;
           const tgs = dL.filter(d => !d.dead);
           const t = pickTgt('SUB', tgs, false); if (!t) break;
-          if (Math.random() * 100 < hitP(a.nation, 'SUB', t.nation, t.code, true)) { t.dead = true; t.subKill = true; totDefLoss += t.cost; }
+          if (Math.floor(Math.random() * 100) <= hitP(a.nation, 'SUB', t.nation, t.code, true)) { t.dead = true; t.subKill = true; totDefLoss += t.cost; }
         }
         for (let i = 0; i < aL.length; i++) {
           const a = aL[i]; if (a.dead || a.code === 'SUB') continue;
           const tgs = dL.filter(d => !d.dead);
           const t = pickTgt(a.code, tgs, opts.kamikaze); if (!t) break;
-          if (Math.random() * 100 < hitP(a.nation, a.code, t.nation, t.code, true)) { t.dead = true; totDefLoss += t.cost; }
+          if (Math.floor(Math.random() * 100) <= hitP(a.nation, a.code, t.nation, t.code, true)) { t.dead = true; totDefLoss += t.cost; }
           if (opts.kamikaze && a.code === 'FTR') { a.dead = true; totAttLoss += a.cost; }
         }
         for (let i = 0; i < dL.length; i++) {
           const d = dL[i]; if (d.subKill) continue;
           const tgs = aL.filter(a => !a.dead);
           const t = pickTgt(d.code, tgs, false); if (!t) break;
-          if (Math.random() * 100 < hitP(t.nation, t.code, d.nation, d.code, false)) { t.dead = true; totAttLoss += t.cost; }
+          if (Math.floor(Math.random() * 100) <= hitP(d.nation, d.code, t.nation, t.code, false)) { t.dead = true; totAttLoss += t.cost; }
         }
         if (!dL.some(d => !d.dead) || !aL.some(a => !a.dead)) break;
         for (let i = dL.length - 1; i >= 0; i--) if (dL[i].dead) dL.splice(i, 1);
@@ -1702,18 +1783,22 @@
     const myLand = state.tiles.filter(t => t.kind === 'land' && t.nation === nid);
     if (!myLand.length) return;
 
-    // 3. Infrastructure: only build Factories when total capacity is actually bottlenecked (< income/2)
-    // and skip low-ROI AA guns (binary-verified v3.07 AA is only 1%/gun — INF is far better value!).
-    if (cfg.buildInfra && n.resources >= 14) {
+    // 3. Infrastructure: react to exact v3.07 cost events (9/A/B)!
+    // During half-price Event A (GERMSTAL), buy units instead of factories;
+    // during inflated Event 9/B, prefer Factories (still 8 RP) over 2x-3x overpriced units!
+    const infCost = unitCost(nid, 'INF');
+    const unitDiscounted = infCost < 2;
+    const unitInflated = infCost > 2;
+    if (cfg.buildInfra && !unitDiscounted && n.resources >= 14) {
       const totOwnedFac = myLand.reduce((a, t) => a + t.factories, 0);
-      if (totOwnedFac < Math.ceil(n.resources / 2) && n.resources >= 20) {
+      if ((unitInflated || totOwnedFac < Math.ceil(n.resources / 2)) && n.resources >= (unitInflated ? 12 : 20)) {
         const facCands = myLand
           .filter(t => t.value >= 3 && t.factories < Math.min(26, t.value * 2))
           .map(t => ({ t, threat: aiTileThreat(t, nid) }))
           .sort((a, b) => (b.t.value - b.threat * 0.015) - (a.t.value - a.threat * 0.015));
         if (facCands.length) {
           const ft = facCands[0].t;
-          const maxNew = Math.min(cfg.maxFactories, Math.floor((n.resources - 12) / 10));
+          const maxNew = Math.min(cfg.maxFactories, Math.floor((n.resources - (unitInflated ? 4 : 12)) / 10));
           for (let i = 0; i < maxNew; i++) {
             if (n.resources < 8) break;
             n.resources -= 8;
@@ -1734,13 +1819,15 @@
       }
     }
 
-    // 4. Role-aware, nation-aware Unit Production
+    // 4. Role-aware, nation-aware Unit Production (honors exact v3.07 discounts, Events 9/A/B/K/Q, Atomic BOM need)
     const myFactories = myLand.filter(t => t.factories > 0 && t.unitsBuilt < t.factories)
       .sort((a, b) => (aiTileThreat(b, nid) > 0 ? 1 : 0) - (aiTileThreat(a, nid) > 0 ? 1 : 0) || b.value - a.value);
     const totalTrn = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'TRN' ? u.count : 0), 0), 0);
     const totalSub = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'SUB' ? u.count : 0), 0), 0);
-    const totalBom = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'BOM' ? u.count : 0), 0), 0);
+    let totalBom = state.tiles.reduce((a, t) => a + t.units.reduce((s, u) => s + (u.nation === nid && u.code === 'BOM' ? u.count : 0), 0), 0);
     const navalNation = ['USA', 'UK', 'JAP', 'IT'].includes(nid);
+    const usaCodeBoost = (nid === 'USA' && state.usaCodeBonus);
+    const alliedB17 = (state.activeEventId === 'K' && n.side === 'allies');
 
     for (const t of myFactories) {
       const portTile = t.port ? tileByCode[t.port] : null;
@@ -1748,28 +1835,33 @@
       const threat = aiTileThreat(t, nid);
       const myDefHere = aiExpectedPower(t.units.filter(u => u.nation === nid && UNITS[u.code].cls !== 'sea'), false);
       const underThreat = threat > myDefHere * 0.75;
+      // Avoid stacking pure fodder in a coast actively bombarded by enemy BTLs!
+      const underBombard = portTile && visibleEnemyUnitsOf(portTile, nid).some(u => u.code === 'BTL');
 
-      while (t.unitsBuilt < t.factories && n.resources >= 2) {
+      while (t.unitsBuilt < t.factories && n.resources >= infCost) {
         const hasStripSlot = aiFreeStripCap(t, nid) > 0;
         const roll = Math.random();
         let code = 'INF';
 
-        if (underThreat && myDefHere < threat * 1.2) {
-          // Best defense per RP is INF (30/2 = 15 def/RP)!
-          code = (roll < 0.25 && n.resources >= 4) ? 'ARM' : 'INF';
-        } else if (hasPort && cfg.useTransports && navalNation && totalTrn < (nid === 'JAP' ? 6 : 5) && n.resources >= unitCost(nid, 'TRN') && roll < 0.14) {
-          code = 'TRN';
-        } else if (hasPort && cfg.useSubBlockade && (nid === 'GER' || nid === 'JAP' || nid === 'USA') && totalSub < 6 && n.resources >= unitCost(nid, 'SUB') && roll < 0.18) {
-          code = 'SUB';
-        } else if (hasPort && navalNation && n.resources >= 15 && roll < 0.08) {
-          code = roll < 0.04 ? 'CAR' : 'BTL';
-        } else if (hasPort && navalNation && n.resources >= 3 && roll < 0.22) {
-          code = 'DES';
-        } else if (hasStripSlot && cfg.useBomb && !cfg.lookahead && totalBom < (nid === 'GER' ? 5 : 4) && n.resources >= unitCost(nid, 'BOM') && roll < (nid === 'GER' ? 0.12 : 0.07)) {
+        if (hasStripSlot && n.hasAtomBomb && totalBom === 0 && n.resources >= unitCost(nid, 'BOM')) {
+          code = 'BOM'; // ensure unlocked Atomic Bomb can actually be delivered!
+        } else if (underThreat && myDefHere < threat * 1.2) {
+          // Best defense per RP is INF (15 def/RP), or GER FTR (12 def/RP, also counters enemy BTLs!)
+          if (hasStripSlot && underBombard && nid === 'GER' && n.resources >= unitCost(nid, 'FTR') && roll < 0.35) code = 'FTR';
+          else code = (roll < 0.25 && n.resources >= unitCost(nid, 'ARM')) ? 'ARM' : 'INF';
+        } else if (hasStripSlot && alliedB17 && totalBom < 3 && n.resources >= unitCost(nid, 'BOM') && roll < 0.25) {
           code = 'BOM';
-        } else if (hasStripSlot && n.resources >= unitCost(nid, 'FTR') && roll < (nid === 'GER' ? 0.34 : 0.24)) {
+        } else if (hasPort && cfg.useTransports && navalNation && totalTrn < (nid === 'JAP' ? 6 : 5) && n.resources >= unitCost(nid, 'TRN') && roll < (nid === 'JAP' ? 0.18 : 0.14)) {
+          code = 'TRN';
+        } else if (hasPort && cfg.useSubBlockade && (nid === 'GER' || nid === 'JAP' || nid === 'USA') && totalSub < 6 && n.resources >= unitCost(nid, 'SUB') && roll < (state.activeEventId === 'G' && n.side === 'axis' ? 0.26 : 0.18)) {
+          code = 'SUB';
+        } else if (hasPort && navalNation && n.resources >= unitCost(nid, 'BTL') && roll < (usaCodeBoost ? 0.14 : 0.08)) {
+          code = roll < (usaCodeBoost ? 0.06 : 0.04) ? 'CAR' : 'BTL';
+        } else if (hasPort && navalNation && n.resources >= unitCost(nid, 'DES') && roll < (usaCodeBoost ? 0.32 : 0.22)) {
+          code = 'DES';
+        } else if (hasStripSlot && n.resources >= unitCost(nid, 'FTR') && roll < (nid === 'GER' ? (underBombard ? 0.32 : 0.26) : 0.22)) {
           code = 'FTR';
-        } else if (n.resources >= 4 && roll < (cfg.label === 'Easy' ? 0.22 : 0.50)) {
+        } else if (n.resources >= unitCost(nid, 'ARM') && roll < 0.50) {
           code = 'ARM';
         }
 
@@ -1780,8 +1872,9 @@
         if (n.resources < unitCost(nid, code)) break;
 
         const dst = UNITS[code].cls === 'sea' ? portTile : t;
-        n.resources -= unitCost(nid, code);
+        n.resources = +(n.resources - unitCost(nid, code)).toFixed(4);
         t.unitsBuilt++;
+        if (code === 'BOM') totalBom++;
         mergeUnit(dst, { nation: nid, code, count: 1, move: 0, active: false, bombed: false });
       }
     }
@@ -1790,15 +1883,17 @@
   function aiDoBombard(nid, cfg, adj, logs) {
     if (!cfg.useBombard) return;
     state.tiles.filter(t => t.kind === 'sea').forEach(src => {
-      const btls = src.units.filter(u => u.nation === nid && u.code === 'BTL' && !u.bombed && u.count > 0);
+      // Binary-verified in winwar2.exe seg6:0x1855: Shore Bombard fires active BTLs only!
+      const btls = src.units.filter(u => u.nation === nid && u.code === 'BTL' && u.active && !u.bombed && u.count > 0);
       if (!btls.length) return;
       const targets = src.adjacent
         .map(c => tileByCode[c])
         .filter(d => d && d.kind === 'land' && enemyUnitsOf(d, nid).some(u => UNITS[u.code].cls === 'land'))
         .sort((a, b) => {
-          const ca = enemyUnitsOf(a, nid).reduce((s, u) => s + (UNITS[u.code].cls === 'land' ? u.count : 0), 0);
-          const cb = enemyUnitsOf(b, nid).reduce((s, u) => s + (UNITS[u.code].cls === 'land' ? u.count : 0), 0);
-          return cb - ca;
+          // Prioritize highest expected killed RP (~11% per enemy land unit * unitCost)
+          const rpa = enemyUnitsOf(a, nid).reduce((s, u) => s + (UNITS[u.code].cls === 'land' ? u.count * unitCost(u.nation, u.code) : 0), 0);
+          const rpb = enemyUnitsOf(b, nid).reduce((s, u) => s + (UNITS[u.code].cls === 'land' ? u.count * unitCost(u.nation, u.code) : 0), 0);
+          return rpb - rpa;
         });
       if (!targets.length) return;
       const dst = targets[0];
@@ -1823,7 +1918,8 @@
         const targets = Object.entries(reach)
           .map(([tc, d]) => ({ t: tileByCode[tc], d }))
           .filter(({ t, d }) => t && d >= 1 && t.kind === 'land' && isHostile(nid, t.nation) && (t.factories > 0 || t.value >= 4))
-          .sort((a, b) => (b.t.value + b.t.factories * 2 - b.t.aaGuns * 4.5) - (a.t.value + a.t.factories * 2 - a.t.aaGuns * 4.5));
+          // Binary-verified: AA is only ~1%/gun (NOT 4.5x!); prioritize high value/factory targets
+          .sort((a, b) => (b.t.value + b.t.factories * 2.2 - b.t.aaGuns * 0.25) - (a.t.value + a.t.factories * 2.2 - a.t.aaGuns * 0.25));
         if (!targets.length) return;
         const pick = targets[0];
         const pathOut = aiFindAirPath(src, pick.t.code, mv);
@@ -1842,7 +1938,7 @@
             logs.push(`${adj} dropped an ATOMIC BOMB on ${pick.t.name}! (-${red} value)`);
           } else {
             over.forEach(u => u.bombed = true);
-            const { dmg } = rollStrategicBomb(pick.t, nB);
+            const { dmg } = rollStrategicBomb(pick.t, nB, nid);
             logs.push(`${adj} Bombers have bombed ${pick.t.name}! (${dmg} dmg)`);
           }
           const backPath = aiFindAirPath(pick.t, backBase.tile.code, remAfterOut);
@@ -1872,6 +1968,19 @@
           const sim = aiSimBattleEV(nid, ftrs, enemies, dst, {}, Math.min(20, cfg.mcTrials));
           if (sim.evRP >= 0.5 || (sim.winProb >= 0.72 && sim.evRP >= -1.0)) {
             let sc = sim.evRP * 2.0 + sim.winProb * 6 + (dst.kind === 'sea' ? 2 : 0);
+            // High bonus for attacking enemy BTLs bombarding our coastal stacks (saves ~11%/BTL/turn!)
+            if (dst.kind === 'sea') {
+              const enBtls = enemies.reduce((s, u) => s + (u.code === 'BTL' ? u.count : 0), 0);
+              if (enBtls > 0) {
+                const maxFriendlyCoast = dst.adjacent.reduce((mx, c) => {
+                  const lt = tileByCode[c];
+                  if (!lt || lt.kind !== 'land' || sideOf(lt.nation) !== sideOf(nid)) return mx;
+                  const lc = lt.units.reduce((s, u) => s + (sideOf(u.nation) === sideOf(nid) && UNITS[u.code].cls === 'land' ? u.count : 0), 0);
+                  return Math.max(mx, lc);
+                }, 0);
+                if (maxFriendlyCoast >= 6) sc += Math.min(20, enBtls * maxFriendlyCoast * 0.25);
+              }
+            }
             // Deeper levels value air strikes that unlock high-value frontline breakthroughs
             if (cfg.searchPlies > 1 && dst.kind === 'land') {
               const frontBonus = (dst.value * 0.9 + dst.factories * 1.1) * Math.min(1, sim.defLossRP / 12);
@@ -1943,11 +2052,62 @@
               ftr.count = send;
             }
             const path = aiFindAirPath(src, bestDst.code, mv);
-            if (path) aiMoveAlongAirPath(nid, path, u => u.code === 'FTR');
+            if (path && path.length >= 2) {
+              // Move ONLY the exact split stack (prevents re-activating other FTRs and overflowing destination Air Strips!)
+              let curTile = src;
+              let mover = ftr;
+              for (let pi = 1; pi < path.length; pi++) {
+                const nxt = tileByCode[path[pi]];
+                if (!nxt || !mover || mover.count <= 0 || mover.move < 1) break;
+                aiSetOnlyActive(curTile, nid, u => u === mover);
+                executeMove(curTile.code, nxt.code);
+                mover = nxt.units.find(u => u.nation === nid && u.code === 'FTR' && u.move >= 0 && u.count === send)
+                  || nxt.units.find(u => u.nation === nid && u.code === 'FTR' && u.count > 0);
+                curTile = nxt;
+              }
+            }
           }
         }
       });
     }
+
+    // D. Emergency rescue helper (also invoked at end of runAI so planes never strand after naval/land shifts!)
+    aiRescueUnbasedAir(nid);
+  }
+
+  function aiRescueUnbasedAir(nid) {
+    const unbased = findUnbasedAir(nid);
+    unbased.forEach(entry => {
+      const t = entry.tile;
+      let excess = entry.ftrs + entry.bmbs;
+      const airUnits = t.units
+        .filter(u => u.nation === nid && UNITS[u.code].cls === 'air' && u.move >= 1 && u.count > 0)
+        .sort((a, b) => (a.code === 'BOM' ? -1 : 1) - (b.code === 'BOM' ? -1 : 1));
+      for (const u of airUnits) {
+        if (excess <= 0) break;
+        const base = aiNearestFriendlyAirBase(t, nid, u.code, u.move, true);
+        if (!base || base.cap <= 0) continue;
+        const send = Math.min(u.count, excess, base.cap);
+        if (send <= 0) continue;
+        const path = aiFindAirPath(t, base.tile.code, u.move);
+        if (!path || path.length < 2) continue;
+        if (u.count > send) {
+          mergeUnit(t, { nation: nid, code: u.code, count: u.count - send, move: u.move, active: false, bombed: false });
+          u.count = send;
+        }
+        aiSetOnlyActive(t, nid, x => x === u);
+        executeMove(t.code, path[1]);
+        let curT = tileByCode[path[1]];
+        for (let pi = 2; pi < path.length; pi++) {
+          const mvU = curT && curT.units.find(x => x.nation === nid && x.code === u.code && x.move >= 1 && x.count > 0);
+          if (!mvU) break;
+          aiSetOnlyActive(curT, nid, x => x === mvU);
+          executeMove(curT.code, path[pi]);
+          curT = tileByCode[path[pi]];
+        }
+        excess -= send;
+      }
+    });
   }
 
   function aiDoTransportOps(nid, cfg, adj, logs) {
@@ -2006,16 +2166,24 @@
       const availSlots = transportCapacity(freeSea, nid) - landWeight(freeSea, nid);
       const land = src.units.filter(u => u.nation === nid && UNITS[u.code].cls === 'land' && u.move >= 1 && u.count > 0);
       if (!land.length) return;
-      // Keep minimum garrison on capital
+      // Keep minimum garrison on capital — sum across ALL INF stacks (fixes EUSA split-stack boarding bug!)
       const keepInf = src.capital ? 3 : 0;
-      const inf = land.find(u => u.code === 'INF');
-      if (!inf || inf.count <= keepInf) return;
-      const load = Math.min(availSlots, inf.count - keepInf);
+      const infStacks = land.filter(u => u.code === 'INF');
+      const totalInf = infStacks.reduce((s, u) => s + u.count, 0);
+      if (totalInf <= keepInf) return;
+      let load = Math.min(availSlots, totalInf - keepInf);
       if (load <= 0) return;
-      const remain = inf.count - load;
-      mergeUnit(src, { nation: nid, code: 'INF', count: remain, move: inf.move, active: false, bombed: false });
-      inf.count = load;
-      aiSetOnlyActive(src, nid, u => u === inf);
+      aiSetOnlyActive(src, nid, () => false);
+      for (const inf of infStacks) {
+        if (load <= 0) break;
+        const take = Math.min(inf.count, load);
+        if (take < inf.count) {
+          mergeUnit(src, { nation: nid, code: 'INF', count: inf.count - take, move: inf.move, active: false, bombed: false });
+          inf.count = take;
+        }
+        inf.active = true;
+        load -= take;
+      }
       executeMove(src.code, freeSea.code);
     });
 
@@ -2066,14 +2234,26 @@
           if (u.code === 'ARM') armShare += u.count;
         }
       });
+      let adjEnemyBtls = 0;
+      if (sd === 'axis' || sd === 'allies') {
+        t.adjacent.forEach(ac => {
+          const at = tileByCode[ac];
+          if (!at || at.kind !== 'sea') return;
+          at.units.forEach(u => {
+            if (u.count > 0 && u.code === 'BTL' && sideOf(u.nation) !== sd && isUnitVisibleTo(u, viewerNid)) adjEnemyBtls += u.count;
+          });
+        });
+      }
       return {
         code: t.code,
         side: sd, // 'axis' | 'allies' | 'neutral'
         origSide: sideOf(t.origNation),
+        origRus: t.origNation === 'RUS',
         val: t.value,
         sval: scoreVal(t),
         fac: t.factories,
         cap: t.capital ? 1 : 0,
+        adjBtls: adjEnemyBtls,
         atkP, defP, rp,
         armFrac: landCnt > 0 ? armShare / landCnt : 0,
         adj: t.adjacent.map(c => idxByCode[c]).filter(i => i !== undefined),
@@ -2104,17 +2284,19 @@
     let axScore = 0, axInc = 0, alInc = 0, axRP = 0, alRP = 0, axFac = 0, alFac = 0;
     for (let i = 0; i < mb.nodes.length; i++) {
       const x = mb.nodes[i];
+      // Mild shore-bombard bleed tiebreaker (avoid paralyzing coastal land offensives!)
+      const bPen = x.adjBtls > 0 ? Math.min(x.rp * 0.15, x.rp * x.adjBtls * 0.04) : 0;
       if (x.side === 'axis') {
-        axScore += x.sval; axInc += x.val; axRP += x.rp; axFac += x.fac;
+        axScore += x.sval; axInc += x.val; axRP += (x.rp - bPen); axFac += x.fac;
       } else if (x.side === 'allies') {
-        alInc += x.val; alRP += x.rp; alFac += x.fac;
+        alInc += x.val; alRP += (x.rp - bPen); alFac += x.fac;
       }
     }
     if (axScore >= 120) return mySide === 'axis' ? 999 : -999;
     if (axScore <= 40) return mySide === 'allies' ? 999 : -999;
     const alEffInc = alInc * (0.65 + 0.35 * ((mb.usCommit + mb.rusCommit) * 0.5));
-    const sAxis = (axScore - 80) * 3.8 + axInc * 2.4 + axFac * 1.6 + axRP;
-    const sAllies = (80 - axScore) * 3.8 + alEffInc * 2.4 + alFac * 1.6 + alRP;
+    const sAxis = (axScore - 80) * 3.8 + axInc * 2.4 + axFac * 2.2 + axRP;
+    const sAllies = (80 - axScore) * 3.8 + alEffInc * 2.4 + alFac * 2.2 + alRP;
     return mySide === 'axis' ? (sAxis - sAllies) : (sAllies - sAxis);
   }
 
@@ -2134,7 +2316,8 @@
       s.atkP -= sendAtk; s.defP -= sendDef; s.rp -= sendRP;
       return true;
     }
-    const wMult = mb.winter ? 0.5 : 1.0;
+    // Binary-verified in winwar2.exe seg2:0x0a06..0x0a49: Event P (Winter) halves combat ONLY in origNation === 'RUS' zones!
+    const wMult = (mb.winter && d.origRus) ? 0.5 : 1.0;
     const attKillsFrac = Math.min(1, (sendAtk * wMult / 100) * (1 / Math.max(0.5, d.defP / 30)));
     const defKillsFrac = Math.min(1, (d.defP * wMult / 100) * (1 / Math.max(0.5, sendDef / 30)));
     // Scale expected RP losses smoothly
@@ -2249,17 +2432,19 @@
   }
 
   // Alternating N-ply frontline-focused rollout: plies 2..maxPlies (1 / 5 / 10 / 15-ply)
-  // Compound territory income + US/USSR commitment ramp every 2 plies (1 full round).
+  // Compound territory income + US/USSR commitment ramp every 2 plies (capped to 2 rounds so
+  // deeper plies evaluate tactical breakthroughs accurately without hallucinating infinite INF stacks!).
   function aiRolloutNPly(mb, mySide, maxPlies, focusIdx, deadlineMs) {
     if (maxPlies <= 1) return aiEvalMini(mb, mySide);
     const enSide = mySide === 'axis' ? 'allies' : 'axis';
     const sim = aiCloneMini(mb);
     const focusSet = (focusIdx !== undefined && focusIdx >= 0) ? aiMiniFocusSet(sim, focusIdx, 2) : null;
+    let compounded = 0;
     for (let p = 2; p <= maxPlies; p++) {
       if (Date.now() > deadlineMs) break;
       const active = (p % 2 === 0) ? enSide : mySide;
       aiMiniGreedyMove(sim, active, active === 'axis', focusSet);
-      if (p % 2 === 0) aiMiniCompoundIncome(sim);
+      if (p % 2 === 0 && compounded < 2) { aiMiniCompoundIncome(sim); compounded++; }
       const val = aiEvalMini(sim, mySide);
       if (val >= 999 || val <= -999) return val;
     }
@@ -2335,7 +2520,8 @@
         if (isHost || isNeu) {
           const defGroups = isNeu ? neutralUnitsOf(dst, nid) : enemyUnitsOf(dst, nid);
           const totDefRP = Math.max(1, defGroups.reduce((a, u) => a + aiUnitValueRP(u), 0));
-          const terrGain = dst.value * 5.2 + dst.factories * 4.5 + (dst.capital ? 7.0 : 0);
+          const terrGain = dst.value * 5.2 + dst.factories * 4.5 + (dst.capital ? 7.0 : 0)
+            + (nid === 'GER' && dst.code === 'FRA' && dst.nation === 'FRA' && !state.vichyFrance ? 18.0 : 0);
 
           const bundles = adjSrcs.map(s => [s]);
           if (cfg.useCoord && adjSrcs.length >= 2) {
@@ -2400,8 +2586,8 @@
               if (si !== undefined) aiFastMiniMove(mb, si, di, b.tile.cap ? 0.65 : 0.85);
             });
             const rollDelta = aiRolloutNPly(mb, mySide, cfg.searchPlies, di, deadlineMs) - baseRoll;
-            // Deeper lookahead lets the simulated multi-round outcome dominate immediate RP trades!
-            refined = refined * 0.30 + rollDelta * 1.45;
+            // Refine exact MC eval with local-front N-ply rollout delta (keeps MC accuracy intact!)
+            refined = refined * 0.65 + rollDelta * 0.85;
           }
         }
 
@@ -2592,6 +2778,17 @@
         if (cfg.mcTrials > 0) {
           const sim = aiSimBattleEV(nid, sea, enemies, dst, {}, Math.min(20, cfg.mcTrials));
           let sc = sim.evRP * 1.4 + sim.winProb * 6;
+          // Prioritize sinking enemy BTLs actively bombarding large friendly coastal stacks!
+          const enBtls = enemies.reduce((s, u) => s + (u.code === 'BTL' ? u.count : 0), 0);
+          if (enBtls > 0) {
+            const maxFriendlyCoast = dst.adjacent.reduce((mx, c) => {
+              const lt = tileByCode[c];
+              if (!lt || lt.kind !== 'land' || sideOf(lt.nation) !== sideOf(nid)) return mx;
+              const lc = lt.units.reduce((s, u) => s + (sideOf(u.nation) === sideOf(nid) && UNITS[u.code].cls === 'land' ? u.count : 0), 0);
+              return Math.max(mx, lc);
+            }, 0);
+            if (maxFriendlyCoast >= 6) sc += Math.min(18, enBtls * maxFriendlyCoast * 0.22);
+          }
           // Deeper levels prioritize sea control adjacent to valuable enemy coasts/ports
           if (cfg.searchPlies > 1) {
             const coastVal = dst.adjacent.reduce((sum, c) => {
@@ -2636,12 +2833,14 @@
     const prevSilent = aiSilent;
     aiSilent = true;
     try {
+      // Combined-arms WinWar II order: Economy -> Bombard -> Air Strikes (soften!) -> Land & Amphib -> Naval -> Air Rescue
       aiDoEconomy(nid, cfg);
       aiDoBombard(nid, cfg, adj, aiLog);
+      aiDoAirOps(nid, cfg, adj, aiLog);
       aiDoTransportOps(nid, cfg, adj, aiLog);
       aiDoLandOps(nid, cfg, adj, aiLog);
       aiDoNavalOps(nid, cfg, adj, aiLog);
-      aiDoAirOps(nid, cfg, adj, aiLog);
+      aiRescueUnbasedAir(nid);
       if (!state.lastAiWinRate) state.lastAiWinRate = {};
       state.lastAiWinRate[nid] = aiEvalWinRate(nid, n.side);
     } finally {
@@ -2937,7 +3136,7 @@
     document.getElementById('btn-res-air').disabled = hasAny;
     document.getElementById('btn-res-sea').disabled = hasAny;
     document.getElementById('btn-bomb').disabled = !(sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
-    document.getElementById('btn-bombard').disabled = !(sel && sel.kind === 'sea' && sel.units.some(u => u.nation === n.id && u.code === 'BTL' && !u.bombed));
+    document.getElementById('btn-bombard').disabled = !(sel && sel.kind === 'sea' && sel.units.some(u => u.nation === n.id && u.code === 'BTL' && u.active && !u.bombed && u.count > 0));
     document.getElementById('btn-bombard').classList.toggle('active-mode', actionMode === 'bombard');
     document.getElementById('btn-air-strike').disabled = !(
       sel &&
@@ -3116,11 +3315,12 @@
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
                   - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
                   - Air Strike &amp; Kamikaze stay strictly same-cell, and require &amp; spend <code>1</code> move point (prevents infinite strikes per turn).<br />
-                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code> &amp; captured factories unusable same turn (<code>seg2:0x22a0</code>), <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, Event <code>P</code> winter halve hook (<code>seg2:0x0a06</code>), Event <code>F</code> double blockade hook (<code>seg1:0x2a94</code>), AA fire <code>Random(100)≤aaGuns</code> (<code>seg2:0x1c17</code>), Shore Bombardment <code>Random(100)≤10</code> per BTL per enemy land unit (<code>seg2:0x3714</code>), Strategic Bombing <code>Random(3)</code> dmg + <code>fac/100</code>, <code>aa/50</code>, <code>strip/50</code> (<code>seg2:0x328c</code>), Submarine port blockade <code>Random(100)&gt;50</code> for <code>1</code> RP/SUB (<code>seg1:0x2950</code>), US/USSR commitment ramp <code>round(50*axis/start)-(10|15)+Random(5)</code> (<code>seg1:0x2770</code>), Atomic Research <code>+1/step</code> (reset each turn, unlock <code>&gt;10</code>, <code>seg6:0x3c4a</code>/<code>seg3:0x1150</code>), Atomic Bomb <code>Random(3)+2</code> value loss only (<code>seg6:0x3b76</code>), all 114 tiles &amp; starting units match <code>TFRMMAIN.dfm</code>.<br /><br />
+                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code> &amp; captured factories unusable same turn (<code>seg2:0x22a0</code>), <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved &amp; non-<code>SUB</code> vs <code>SUB</code> halved on any shot (<code>seg2:0x09e6</code>), <code>DoShot</code> <code>Random(100)≤str</code> (integer <code>div 2</code>, no 95 cap, <code>seg2:0x0a78</code>), Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy 50% net FRA→GER transfer (<code>seg1:0x2b28</code>, no double bomb repair) &amp; hold-France check, <code>origValue</code> scoring, Move RP cost <code>sum(unitCost×count)/100</code> (<code>seg2:0x1b31</code>/<code>0x1eb0</code>), AA fire <code>Random(100)≤aaGuns</code> (<code>seg2:0x1c17</code>), Shore Bombardment <code>Random(100)≤10</code> active BTLs only (<code>seg6:0x1855</code>, <code>seg2:0x3714</code>), Strategic Bombing <code>Random(3)</code> dmg + <code>fac/100</code>, <code>aa/50</code>, <code>strip/50</code> (<code>seg2:0x328c</code>), Submarine port blockade <code>Random(100)&gt;50</code> for <code>1</code> RP/SUB (<code>seg1:0x2950</code>), US/USSR commitment ramp <code>round(50*axis/start)-(10|15)+Random(5)</code> (<code>seg1:0x2770</code>), Atomic Research <code>+1/step</code> (reset each turn, unlock <code>&gt;10</code>, <code>seg6:0x3c4a</code>/<code>seg3:0x1150</code>), Atomic Bomb <code>Random(3)+2</code> value loss only (<code>seg6:0x3b76</code>), all 114 tiles &amp; starting units match <code>TFRMMAIN.dfm</code>.<br />
+                  - Binary-verified Events (<code>seg3:0x17df</code>): <code>9</code> (<code>BOMBING.BMP</code>, UK cost ×2), <code>A</code> (<code>GERMSTAL.BMP</code>, RUS cost ÷2), <code>B</code> (<code>RUSSIAN.BMP</code>, RUS cost ×3 + <code>ussrNoNeutrals</code>), <code>D</code>/<code>E</code> (GER FTR/BOM), <code>F</code> (<code>V2.BMP</code>, <code>Random(6)+1</code> dmg/turn to UK &amp; FRA, <code>seg6:0x2564</code>), <code>G</code> (<code>UBOAT.BMP</code>, Allied blockade ×2, <code>seg1:0x2a98</code>; fixed earlier F/G swap), <code>K</code> (<code>B17.BMP</code>, Allied bombing dmg ×2, <code>seg2:0x337b</code>), <code>N</code> (<code>SYRIA.BMP</code>, FRA prod ×2, <code>seg1:0x28b5</code>), <code>P</code> (<code>WINTER.BMP</code>, every Winter turn halves combat in <code>origNation=RUS</code> tiles, <code>seg3:0x10d7</code>), <code>Q</code> (<code>CODES.BMP</code>, USA sea +10 Atk &amp; +10 Def, <code>seg1:0x0a5f</code>/<code>0x0ba1</code>).<br /><br />
                   <em>Approximations &amp; Not Yet Ported:</em><br />
-                  - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy 1-ply</code> / <code>Normal 5-ply</code> / <code>Hard 10-ply</code> / <code>Master 15-ply</code>): removed all policy/feature differences between levels — every AI shares the exact same economy, rules, Stealth Submarines visibility, and special abilities. Only frontline-focused search depth (<code>1/5/10/15-ply</code> alternating mini-board rollout with compounding territory income &amp; US/USSR commitment ramp), air/naval strategic depth scoring, MC battle trials, beam width, and coordinated multi-stack assaults differ.<br />
-                  - Approximate constants: move cost <code>floor(units/12)</code>, amphibious cap <code>20</code> rounds.<br />
-                  - Not wired yet: minor events <code>4,5,6,9,A,B,F,G,H,I,K,N,P,Q</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
+                  - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy 1-ply</code> / <code>Normal 5-ply</code> / <code>Hard 10-ply</code> / <code>Master 15-ply</code>): zero handicaps or policy/feature diffs between levels. Uses combined-arms order (Economy → Bombard → Air → Transport → Land → Naval → Air Rescue), exact v3.07 MC battle sim, exact event-aware economy (9/A/B/G/K/Q &amp; Atomic BOM), multi-stack INF boarding, emergency unbased air evacuation, and frontline-focused <code>1/5/10/15-ply</code> alternating rollout (2-round compound cap, <code>0.65/0.85</code> blend).<br />
+                  - Approximate constants: amphibious cap <code>20</code> rounds.<br />
+                  - Not wired yet: coup/swap events <code>4,5,6,H,I</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
                 </div>
               </div>`
             : `<img src="assets/splash.png" alt="WinWar II 3.0" />`
