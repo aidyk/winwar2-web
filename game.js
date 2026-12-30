@@ -553,14 +553,15 @@
     return { attNat, defNat: defUnits[0].nation, attLosses, defLosses, defDestroyed: !defLeft, attDestroyed: !attLeft, notes };
   }
 
+  // Binary-verified in winwar2.exe seg2:0x1c08..0x1c1c:
+  // Each air unit entering an enemy zone with AA guns rolls Random(100) <= aaGuns (~aaGuns% chance).
   function applyAA(natId, movingUnits, dstTile) {
     if (dstTile.kind !== 'land' || !dstTile.aaGuns || !isHostile(natId, dstTile.nation)) return 0;
     let shot = 0;
-    const chance = Math.min(45, dstTile.aaGuns * 6);
     movingUnits.forEach(u => {
       if (UNITS[u.code].cls !== 'air') return;
       let dead = 0;
-      for (let i = 0; i < u.count; i++) if (Math.random() * 100 < chance) dead++;
+      for (let i = 0; i < u.count; i++) if (Math.floor(Math.random() * 100) <= dstTile.aaGuns) dead++;
       u.count -= dead;
       shot += dead;
     });
@@ -586,6 +587,8 @@
     } else {
       dstTile.nation = natId;
     }
+    // Binary-verified in winwar2.exe seg2:0x229c..0x22aa: captured factories cannot produce same turn
+    dstTile.unitsBuilt = dstTile.factories;
     playSfx('conquer');
     setMsg(`${state.nations[natId].name} conquered ${dstTile.name}!`);
 
@@ -832,6 +835,49 @@
     if (state.nations[nid].human) showCombatModal(res, tile.name, tile.name);
   }
 
+  // Binary-verified in winwar2.exe seg2:0x3665..0x3770:
+  // Each BTL rolls Random(100) <= 10 against every enemy INF and ARM unit in the target zone.
+  function rollShoreBombard(totalBtl, enemyLand) {
+    let killed = 0;
+    for (let b = 0; b < totalBtl; b++) {
+      enemyLand.forEach(u => {
+        if (u.count <= 0) return;
+        const n = u.count;
+        for (let i = 0; i < n; i++) {
+          if (Math.floor(Math.random() * 100) <= 10) {
+            u.count--;
+            killed++;
+          }
+        }
+      });
+    }
+    return killed;
+  }
+
+  // Binary-verified in winwar2.exe seg2:0x328c..0x33c0:
+  // Per bomber: dmg += Random(3); fac if Random(100) < factories; aa if Random(50) < aaGuns; strip if Random(50) < airStrips.
+  function rollStrategicBomb(tile, nB) {
+    let dmg = 0, facLost = 0, aaLost = 0, stripLost = 0;
+    for (let i = 0; i < nB; i++) {
+      dmg += Math.floor(Math.random() * 3);
+      if (Math.floor(Math.random() * 100) < tile.factories) facLost++;
+      if (Math.floor(Math.random() * 50) < tile.aaGuns) aaLost++;
+      if (Math.floor(Math.random() * 50) < tile.airStrips) stripLost++;
+    }
+    facLost = Math.min(tile.factories, facLost);
+    aaLost = Math.min(tile.aaGuns, aaLost);
+    stripLost = Math.min(tile.airStrips, stripLost);
+    tile.bombDamage = +(tile.bombDamage + dmg).toFixed(1);
+    tile.factories -= facLost;
+    tile.aaGuns -= aaLost;
+    tile.airStrips -= stripLost;
+    const extra = [];
+    for (let i = 0; i < facLost; i++) extra.push('Factory');
+    for (let i = 0; i < aaLost; i++) extra.push('AA');
+    for (let i = 0; i < stripLost; i++) extra.push('AirStrip');
+    return { dmg, facLost, aaLost, stripLost, extra };
+  }
+
   function doShoreBombard(src, dst) {
     if (!src || src.kind !== 'sea') {
       showToast('Select a sea zone containing your Battleships first.');
@@ -851,15 +897,7 @@
 
     btls.forEach(u => u.bombed = true);
     const totalBtl = btls.reduce((a, u) => a + u.count, 0);
-    let hits = 0;
-    for (let i = 0; i < totalBtl; i++) if (Math.random() < 0.72) hits++;
-    let killed = 0;
-    for (let i = 0; i < hits; i++) {
-      const pool = enemyLand.filter(u => u.count > 0);
-      if (!pool.length) break;
-      const t = pool[Math.floor(Math.random() * pool.length)];
-      t.count--; killed++;
-    }
+    const killed = rollShoreBombard(totalBtl, enemyLand);
     cleanupTile(dst);
     playSfx('bombard');
     setMsg(`Shore Bombardment on ${dst.name}: ${killed} enemy land unit(s) eliminated!`);
@@ -878,14 +916,7 @@
     const nB = bmbs.reduce((a, u) => a + u.count, 0);
     if (!nB) { showToast('No ready Bombers in this zone.'); return; }
     bmbs.forEach(u => u.bombed = true);
-    const dmg = Math.max(1, Math.round(nB * (1.8 + Math.random() * 1.6)));
-    t.bombDamage = +(t.bombDamage + dmg).toFixed(1);
-    let extra = [];
-    for (let i = 0; i < nB; i++) {
-      if (t.factories > 0 && Math.random() < 0.16) { t.factories--; extra.push('Factory'); }
-      if (t.aaGuns > 0 && Math.random() < 0.14) { t.aaGuns--; extra.push('AA'); }
-      if (t.airStrips > 0 && Math.random() < 0.14) { t.airStrips--; extra.push('AirStrip'); }
-    }
+    const { dmg, extra } = rollStrategicBomb(t, nB);
     playSfx('bomb');
     const msg = `Bombed ${t.name}: ${dmg} RP damage` + (extra.length ? `, destroyed: ${extra.join(', ')}` : '') + '!';
     setMsg(msg); showToast(msg, 3200);
@@ -1555,21 +1586,17 @@
       const targets = src.adjacent
         .map(c => tileByCode[c])
         .filter(d => d && d.kind === 'land' && enemyUnitsOf(d, nid).some(u => UNITS[u.code].cls === 'land'))
-        .sort((a, b) => (b.value + b.factories * 2) - (a.value + a.factories * 2));
+        .sort((a, b) => {
+          const ca = enemyUnitsOf(a, nid).reduce((s, u) => s + (UNITS[u.code].cls === 'land' ? u.count : 0), 0);
+          const cb = enemyUnitsOf(b, nid).reduce((s, u) => s + (UNITS[u.code].cls === 'land' ? u.count : 0), 0);
+          return cb - ca;
+        });
       if (!targets.length) return;
       const dst = targets[0];
       btls.forEach(u => u.bombed = true);
       const totalBtl = btls.reduce((a, u) => a + u.count, 0);
-      let hits = 0;
-      for (let i = 0; i < totalBtl; i++) if (Math.random() < 0.72) hits++;
       const enemyLand = dst.units.filter(u => isHostile(nid, u.nation) && UNITS[u.code].cls === 'land' && u.count > 0);
-      let killed = 0;
-      for (let i = 0; i < hits; i++) {
-        const pool = enemyLand.filter(u => u.count > 0);
-        if (!pool.length) break;
-        const tgt = pool[Math.floor(Math.random() * pool.length)];
-        tgt.count--; killed++;
-      }
+      const killed = rollShoreBombard(totalBtl, enemyLand);
       cleanupTile(dst);
       if (killed > 0) logs.push(`${adj} battleships bombarded ${dst.name} (-${killed} units)!`);
     });
@@ -1610,13 +1637,7 @@
             logs.push(`${adj} dropped an ATOMIC BOMB on ${pick.t.name}!`);
           } else {
             over.forEach(u => u.bombed = true);
-            const dmg = Math.max(1, Math.round(nB * (1.8 + Math.random() * 1.6)));
-            pick.t.bombDamage = +(pick.t.bombDamage + dmg).toFixed(1);
-            for (let i = 0; i < nB; i++) {
-              if (pick.t.factories > 0 && Math.random() < 0.16) pick.t.factories--;
-              if (pick.t.aaGuns > 0 && Math.random() < 0.14) pick.t.aaGuns--;
-              if (pick.t.airStrips > 0 && Math.random() < 0.14) pick.t.airStrips--;
-            }
+            const { dmg } = rollStrategicBomb(pick.t, nB);
             logs.push(`${adj} Bombers have bombed ${pick.t.name}! (${dmg} dmg)`);
           }
           const backPath = aiFindAirPath(pick.t, backBase.tile.code, remAfterOut);
@@ -2424,10 +2445,10 @@
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
                   - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
                   - Air Strike &amp; Kamikaze stay strictly same-cell, and require &amp; spend <code>1</code> move point (prevents infinite strikes per turn).<br />
-                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code>, <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, atomic turn-start roll + Event <code>C</code>.<br /><br />
+                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code> &amp; captured factories unusable same turn (<code>seg2:0x22a0</code>), <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, atomic turn-start roll + Event <code>C</code>, AA fire <code>Random(100)≤aaGuns</code> (<code>seg2:0x1c17</code>), Shore Bombardment <code>Random(100)≤10</code> per BTL per enemy land unit (<code>seg2:0x3714</code>), Strategic Bombing <code>Random(3)</code> dmg + <code>fac/100</code>, <code>aa/50</code>, <code>strip/50</code> (<code>seg2:0x328c</code>).<br /><br />
                   <em>Approximations &amp; Not Yet Ported:</em><br />
                   - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy</code> / <code>Normal</code> / <code>Hard</code> / <code>Master</code> in New Game Options) replaces <code>neurowin.dll</code>: multi-source BFS front-line pathfinding, threat-scaled garrisons, economy/infra planning (factories, AA, air strips), Atomic Research &amp; bombing, RP grants to allies, Shore Bombardment, Strategic Bombing with return-to-base, Transport embark/sail/amphibious assaults, Submarine port blockading, Japanese Kamikaze, calculated Air Strikes &amp; forward Air Strip basing (all strictly obeying Stealth Submarines &amp; Air Strip limits).<br />
-                  - Approximate constants: move cost <code>floor(units/12)</code>, AA <code>min(45, aa*6)%</code>, bombard <code>72%/BTL</code>, bombing <code>1.8–3.4 RP/BOM</code>, blockade <code>1.5 RP/SUB</code>, atomic curve <code>12/(1+spent*0.85)</code>, A-bomb <code>-60%</code> value, commitment ramp <code>+12%/+6%</code>, amphibious cap <code>20</code> rounds.<br />
+                  - Approximate constants: move cost <code>floor(units/12)</code>, blockade <code>1.5 RP/SUB</code>, atomic curve <code>12/(1+spent*0.85)</code>, A-bomb <code>-60%</code> value, commitment ramp <code>+12%/+6%</code>, amphibious cap <code>20</code> rounds.<br />
                   - Not wired yet: minor events <code>4,5,6,9,A,B,F,G,H,I,K,N,P,Q</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
                 </div>
               </div>`
