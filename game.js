@@ -163,6 +163,8 @@
       gerFtrBonus: false,
       gerBomBonus: false,
       ussrNoNeutrals: false,
+      activeEventId: null,
+      axisStartScore: tiles.reduce((s, t) => s + (t.kind === 'land' && nations[t.nation]?.side === 'axis' ? (t.origValue > 0 ? t.origValue : t.value) : 0), 0),
       winner: null,
       nations,
       tiles,
@@ -233,12 +235,20 @@
   // --- Economy / Production ---
   function runProduction(nid) {
     const n = state.nations[nid];
-    // National commitment ramp for USA & USSR as Axis expands
+    // Binary-verified in winwar2.exe seg1:0x26c7..0x280d:
+    // US/USSR commitment rises when Axis exceeds starting score:
+    // round(50 * axisNow / axisStart) - (USA ? 10 : 15) + Random(5), capped at 100%, never decreases.
     if (nid === 'USA' || nid === 'RUS') {
       if (n.commit < 1.0 && !n.attackedByAxis) {
-        const ax = axisScore();
-        const boost = ax > 75 ? 0.12 : 0.06;
-        n.commit = Math.min(1.0, +(n.commit + boost).toFixed(2));
+        const axNow = axisScore();
+        const axStart = state.axisStartScore || 67;
+        if (axNow > axStart) {
+          let nc = Math.round((axNow / axStart) * 50) - 10;
+          if (nid === 'RUS') nc -= 5;
+          nc += Math.floor(Math.random() * 5);
+          nc = Math.min(100, nc);
+          if (nc / 100 > n.commit) n.commit = +(nc / 100).toFixed(2);
+        }
       }
     }
 
@@ -263,12 +273,17 @@
         v -= rep;
         t.bombDamage = Math.max(0, +(t.bombDamage - rep).toFixed(1));
       }
-      // Enemy submarines in the port zone blockade resources!
+      // Binary-verified in winwar2.exe seg1:0x2900..0x2987:
+      // Each hostile SUB in the port sea zone rolls Random(100) > 50 (~49%) to blockade 1 RP.
       if (t.port && tileByCode[t.port]) {
         const portTile = tileByCode[t.port];
         const enemySubs = portTile.units.reduce((a, u) => a + (u.code === 'SUB' && isHostile(nid, u.nation) ? u.count : 0), 0);
         if (enemySubs > 0) {
-          const bl = Math.min(v, enemySubs * 1.5);
+          let bl = 0;
+          for (let s = 0; s < enemySubs; s++) {
+            if (Math.floor(Math.random() * 100) > 50) bl++;
+          }
+          bl = Math.min(Math.floor(v), bl);
           blockaded += bl;
           v -= bl;
         }
@@ -279,6 +294,12 @@
         t.bombarded = false;
       }
     });
+    // Event F (UBOAT.BMP, seg1:0x2a94..0x2abb): doubles total blockaded RP for Allied nations
+    if (state.activeEventId === 'F' && n.side === 'allies') {
+      const extraBl = Math.min(Math.floor(gross), blockaded);
+      blockaded += extraBl;
+      gross -= extraBl;
+    }
 
     // Reset units for this nation
     state.tiles.forEach(t => {
@@ -482,6 +503,9 @@
       if (isAttacker && defCode === 'SUB' && attCode !== 'SUB') val *= 0.5;
       // Kamikaze Fighters have DOUBLE attack strength (EVENTS['7'])
       if (isAttacker && opts.kamikaze && attCode === 'FTR') val *= 2;
+      // Binary-verified in winwar2.exe seg2:0x0a06..0x0a49 (Event 'P' Russian Winter):
+      // Combat strength inside originally Soviet territories is halved!
+      if (state.activeEventId === 'P' && defTile.origNation === 'RUS') val *= 0.5;
       return Math.max(1, Math.min(95, val));
     }
 
@@ -923,27 +947,39 @@
     renderAll();
   }
 
+  // Binary-verified in winwar2.exe seg6:0x3c4a..0x3d55 & seg6:0x25d8:
+  // Costs 2 RP; atomicStep resets to 1 each turn and increments per click in same turn,
+  // adding 1 / atomicStep to atomicProgress (rewards steady 2 RP/turn research).
   function doAtomicResearch() {
     const n = curNation();
     if (n.hasAtomBomb) { showToast('Your nation already possesses Atomic Bomb capability!'); return; }
     if (n.resources < 2) { showToast('Need 2 RP for Atomic Research.'); return; }
     n.resources -= 2;
     n.atomicSpentThisTurn++;
-    const gain = 12 / (1 + n.atomicSpentThisTurn * 0.85);
-    n.atomicProgress += gain;
+    const gain = 1.0 / n.atomicSpentThisTurn;
+    n.atomicProgress = +(n.atomicProgress + gain).toFixed(4);
     playSfx('goodmov');
-    setMsg(`Atomic Research: ${Math.min(99, Math.round(n.atomicProgress))}% progress (breakthrough checked at turn start).`);
+    setMsg(`Atomic Research: ${Math.min(100, Math.round(n.atomicProgress * 10))}% progress (breakthrough checked at turn start).`);
     renderBar();
   }
 
-  // Verified in winwar2.exe seg3:0x1150..0x1205 (atomic breakthrough rolled inside frmNewTurn)
+  // Binary-verified in winwar2.exe seg3:0x1150..0x1215:
+  // Unlocks inside frmNewTurn when atomicProgress > 10 and Random(100) < atomicProgress * 10.
   function checkAtomicUnlock(nid) {
     const n = state.nations[nid];
     if (!n || n.hasAtomBomb) return;
-    if (n.atomicProgress >= 10 && Math.random() * 100 < n.atomicProgress) {
+    if (n.atomicProgress > 10 && Math.floor(Math.random() * 100) < Math.round(n.atomicProgress * 10)) {
       n.hasAtomBomb = true;
       state.pendingEvent = { id: 'C', prefix: n.name };
     }
+  }
+
+  // Binary-verified in winwar2.exe seg6:0x3b42..0x3bcc:
+  // Reduces target tile.value by Random(3) + 2 (2..4, clamped to tile.value); origValue preserved for scoring.
+  function applyAtomicBombDamage(tile) {
+    const red = Math.min(tile.value, Math.floor(Math.random() * 3) + 2);
+    tile.value -= red;
+    return red;
   }
 
   function doAtomicBomb() {
@@ -955,13 +991,9 @@
     }
     const bmbs = t.units.filter(u => u.nation === n.id && u.code === 'BOM' && !u.bombed && u.count > 0);
     if (!bmbs.length) { showToast('Need a ready Bomber in this enemy zone.'); return; }
-    showConfirm('Drop Atomic Bomb?', `Permanently devastate <strong>${t.name}</strong> with an Atomic Bomb?`, () => {
+    showConfirm('Drop Atomic Bomb?', `Permanently reduce <strong>${t.name}</strong>'s value by 2–4 points with an Atomic Bomb?`, () => {
       bmbs[0].bombed = true;
-      const red = Math.max(1, Math.min(t.value, Math.ceil(t.value * 0.6)));
-      t.value -= red;
-      t.factories = Math.max(0, t.factories - 2);
-      t.aaGuns = 0;
-      t.airStrips = Math.max(0, t.airStrips - 2);
+      const red = applyAtomicBombDamage(t);
       playSfx('explosio');
       showToast(`Atomic Bomb hit ${t.name}! Value permanently reduced by ${red}.`, 4500);
       setMsg(`Atomic Bomb struck ${t.name} (value now ${t.value}).`);
@@ -1461,7 +1493,7 @@
         if (n.resources < 2) break;
         n.resources -= 2;
         n.atomicSpentThisTurn++;
-        n.atomicProgress += 12 / (1 + n.atomicSpentThisTurn * 0.85);
+        n.atomicProgress = +(n.atomicProgress + 1.0 / n.atomicSpentThisTurn).toFixed(4);
       }
     }
 
@@ -1629,12 +1661,8 @@
         if (nB > 0) {
           if (n.hasAtomBomb && cfg.useAtomic && pick.t.value >= 6) {
             over[0].bombed = true;
-            const red = Math.max(1, Math.min(pick.t.value, Math.ceil(pick.t.value * 0.6)));
-            pick.t.value -= red;
-            pick.t.factories = Math.max(0, pick.t.factories - 2);
-            pick.t.aaGuns = 0;
-            pick.t.airStrips = Math.max(0, pick.t.airStrips - 2);
-            logs.push(`${adj} dropped an ATOMIC BOMB on ${pick.t.name}!`);
+            const red = applyAtomicBombDamage(pick.t);
+            logs.push(`${adj} dropped an ATOMIC BOMB on ${pick.t.name}! (-${red} value)`);
           } else {
             over.forEach(u => u.bombed = true);
             const { dmg } = rollStrategicBomb(pick.t, nB);
@@ -2280,7 +2308,7 @@
     document.getElementById('btn-air-strike').classList.remove('active-mode');
     document.getElementById('btn-abomb').disabled = !(n.hasAtomBomb && sel && sel.kind === 'land' && isHostile(n.id, sel.nation) && sel.units.some(u => u.nation === n.id && u.code === 'BOM' && !u.bombed));
     document.getElementById('btn-atom-res').disabled = n.hasAtomBomb || n.resources < 2 || aiBusy;
-    document.getElementById('btn-atom-res').title = n.hasAtomBomb ? 'Atomic Bomb READY!' : `Atomic Research (2 RP · ${Math.round(n.atomicProgress)}%)`;
+    document.getElementById('btn-atom-res').title = n.hasAtomBomb ? 'Atomic Bomb READY!' : `Atomic Research (2 RP · ${Math.min(100, Math.round(n.atomicProgress * 10))}%)`;
     document.getElementById('btn-kamikaze').disabled = !(
       n.id === 'JAP' &&
       state.turn >= 4 &&
@@ -2445,10 +2473,10 @@
                   - Sailing a Transport (<code>TRN</code>) auto-carries excess embarked <code>INF</code>/<code>ARM</code> instead of stranding them in open sea (preserving land move points).<br />
                   - Sinking a Transport eliminates excess embarked <code>INF</code>/<code>ARM</code>.<br />
                   - Air Strike &amp; Kamikaze stay strictly same-cell, and require &amp; spend <code>1</code> move point (prevents infinite strikes per turn).<br />
-                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code> &amp; captured factories unusable same turn (<code>seg2:0x22a0</code>), <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, atomic turn-start roll + Event <code>C</code>, AA fire <code>Random(100)≤aaGuns</code> (<code>seg2:0x1c17</code>), Shore Bombardment <code>Random(100)≤10</code> per BTL per enemy land unit (<code>seg2:0x3714</code>), Strategic Bombing <code>Random(3)</code> dmg + <code>fac/100</code>, <code>aa/50</code>, <code>strip/50</code> (<code>seg2:0x328c</code>).<br /><br />
+                  - Verified vs. 3.07 exe: turn order <code>GER→FRA→IT→RUS→JAP→UK→USA</code>, <code>CanAttackNeutral</code> (Axis/USSR/FFA), factory <code>unitsBuilt++</code> &amp; captured factories unusable same turn (<code>seg2:0x22a0</code>), <code>imAuto</code> auto-reserve on move, <code>gResources</code> remaining RP %, black own-zone tab, Air Strip 1/plane (shared by alliance), Carrier 4 FTR (own nation), Land-vs-Air atk/def halved &amp; land target priority, <code>SUB</code> vs <code>SUB</code> unhalved, Kamikaze 2× atk &amp; CAR/BTL priority, neutral <code>resolveBattle</code>, Vichy hold-France check, <code>origValue</code> scoring, Events <code>D</code>/<code>E</code> GER-only, Event <code>P</code> winter halve hook (<code>seg2:0x0a06</code>), Event <code>F</code> double blockade hook (<code>seg1:0x2a94</code>), AA fire <code>Random(100)≤aaGuns</code> (<code>seg2:0x1c17</code>), Shore Bombardment <code>Random(100)≤10</code> per BTL per enemy land unit (<code>seg2:0x3714</code>), Strategic Bombing <code>Random(3)</code> dmg + <code>fac/100</code>, <code>aa/50</code>, <code>strip/50</code> (<code>seg2:0x328c</code>), Submarine port blockade <code>Random(100)&gt;50</code> for <code>1</code> RP/SUB (<code>seg1:0x2950</code>), US/USSR commitment ramp <code>round(50*axis/start)-(10|15)+Random(5)</code> (<code>seg1:0x2770</code>), Atomic Research <code>+1/step</code> (reset each turn, unlock <code>&gt;10</code>, <code>seg6:0x3c4a</code>/<code>seg3:0x1150</code>), Atomic Bomb <code>Random(3)+2</code> value loss only (<code>seg6:0x3b76</code>), all 114 tiles &amp; starting units match <code>TFRMMAIN.dfm</code>.<br /><br />
                   <em>Approximations &amp; Not Yet Ported:</em><br />
                   - Upgraded strategic AI with global <strong>AI Strength</strong> selector (<code>Easy</code> / <code>Normal</code> / <code>Hard</code> / <code>Master</code> in New Game Options) replaces <code>neurowin.dll</code>: multi-source BFS front-line pathfinding, threat-scaled garrisons, economy/infra planning (factories, AA, air strips), Atomic Research &amp; bombing, RP grants to allies, Shore Bombardment, Strategic Bombing with return-to-base, Transport embark/sail/amphibious assaults, Submarine port blockading, Japanese Kamikaze, calculated Air Strikes &amp; forward Air Strip basing (all strictly obeying Stealth Submarines &amp; Air Strip limits).<br />
-                  - Approximate constants: move cost <code>floor(units/12)</code>, blockade <code>1.5 RP/SUB</code>, atomic curve <code>12/(1+spent*0.85)</code>, A-bomb <code>-60%</code> value, commitment ramp <code>+12%/+6%</code>, amphibious cap <code>20</code> rounds.<br />
+                  - Approximate constants: move cost <code>floor(units/12)</code>, amphibious cap <code>20</code> rounds.<br />
                   - Not wired yet: minor events <code>4,5,6,9,A,B,F,G,H,I,K,N,P,Q</code>, network multiplayer, <code>*.W2S</code> setups, and persistent High Score Gallery.
                 </div>
               </div>`
